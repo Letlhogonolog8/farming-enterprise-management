@@ -51,14 +51,19 @@
         "expo-notifications",
         {
           "icon": "./assets/images/icon.png",
-          "color": "#059669",
-          "defaultChannel": "agrifarm-alerts",
-          "sounds": []
+          "color": "#059669"
         }
       ]
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "658c5875-a25f-4e7b-9d5f-d3ea72a205ae"
+      }
     }
   }
 }
+

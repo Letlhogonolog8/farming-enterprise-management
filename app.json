@@ -53,7 +53,9 @@
           "icon": "./assets/images/icon.png",
           "color": "#059669"
         }
-      ]
+      ],
+      "expo-font",
+      "expo-web-browser"
     ],
     "experiments": {
       "typedRoutes": true
@@ -66,4 +68,3 @@
     }
   }
 }
-

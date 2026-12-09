@@ -1,27 +1,33 @@
-import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, Alert } from 'react-native';
+import React, { useState, useEffect, useRef } from 'react';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator } from 'react-native';
+import { Alert } from '../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import AppLayout from '../components/AppLayout';
 import StatusBadge from '../components/StatusBadge';
+import MaizeScanner from '../components/MaizeScanner';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
+import { invokeAiFunction } from '../lib/agrivoice';
 
+/** Matches the ai-disease-scan edge function's output. No confidence score: a model's own number is not measured accuracy. */
 interface ScanResult {
   diagnosis: string;
-  confidence: number;
   severity: string;
   description: string;
   causes: string[];
-  treatments: string[];
+  firstSteps: string[];
   prevention: string[];
   urgency: string;
-  estimatedRecovery: string;
   quarantineRequired: boolean;
+  vetRecommended: boolean;
+  reportToStateVet: boolean;
 }
 
 export default function AIScannerPage() {
   const [state] = useAppStore();
+  const [mode, setMode] = useState<'maize' | 'livestock'>('maize');
+  const scrollRef = useRef<ScrollView>(null);
   const [animalType, setAnimalType] = useState('');
   const [description, setDescription] = useState('');
   const [symptoms, setSymptoms] = useState('');
@@ -46,60 +52,21 @@ export default function AIScannerPage() {
     setResult(null);
 
     try {
-      const { data: { session } } = await supabase.auth.getSession();
-      const supabaseUrl = process.env.EXPO_PUBLIC_SUPABASE_URL;
-      const anonKey = process.env.EXPO_PUBLIC_SUPABASE_ANON_KEY;
+      const { analysis } = await invokeAiFunction<{ analysis: ScanResult }>('ai-disease-scan', { animalType, description, symptoms });
+      setResult(analysis);
 
-      const response = await fetch(`${supabaseUrl}/functions/v1/ai-disease-scan`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Authorization': `Bearer ${session?.access_token || anonKey}`,
-          'apikey': anonKey || '',
-        },
-        body: JSON.stringify({ animalType, description, symptoms }),
-      });
-
-      let data: any = {};
-      try { data = await response.json(); } catch { /* empty body */ }
-
-      if (!response.ok || !data?.success) {
-        const errMsg: string = data?.error || '';
-        if (errMsg.toLowerCase().includes('openai') || errMsg.toLowerCase().includes('api_key') || errMsg.toLowerCase().includes('not configured')) {
-          Alert.alert(
-            'AI Service Not Configured',
-            'The AI diagnosis service requires an OpenAI API key. Please contact your administrator to set it up.'
-          );
-        } else if (response.status === 404 || response.status === 0) {
-          Alert.alert(
-            'Feature Not Deployed',
-            'The AI scanner function has not been deployed yet. Run: npx supabase functions deploy ai-disease-scan'
-          );
-        } else {
-          Alert.alert('Analysis Failed', errMsg || `Server error (${response.status}). Please try again.`);
-        }
-        return;
-      }
-
-      setResult(data.analysis);
-
-      await supabase.from('disease_scans').insert({
+      const { error } = await supabase.from('disease_scans').insert({
         farm_id: state.currentFarm?.id,
         scan_type: animalType || 'general',
-        diagnosis: data.analysis.diagnosis,
-        confidence: data.analysis.confidence,
-        severity: data.analysis.severity,
-        recommendations: JSON.stringify(data.analysis.treatments),
+        diagnosis: analysis.diagnosis,
+        severity: analysis.severity,
+        recommendations: JSON.stringify(analysis.firstSteps),
         status: 'completed',
       });
+      if (error) console.warn('Could not save scan history', error.message);
       loadHistory();
     } catch (e: any) {
-      const msg: string = e.message || '';
-      if (msg.includes('Network request failed') || msg.includes('fetch')) {
-        Alert.alert('Connection Error', 'Could not reach the AI service. Check your internet connection and try again.');
-      } else {
-        Alert.alert('Error', msg || 'Failed to run scan');
-      }
+      Alert.alert('Analysis Failed', e?.message || 'Failed to run scan');
     } finally {
       setLoading(false);
     }
@@ -111,16 +78,37 @@ export default function AIScannerPage() {
     { key: 'sheep', label: 'Sheep', icon: 'ellipse-outline' as const },
     { key: 'goat', label: 'Goat', icon: 'ellipse-outline' as const },
     { key: 'pig', label: 'Pig', icon: 'ellipse-outline' as const },
-    { key: 'crop', label: 'Crop', icon: 'leaf-outline' as const },
   ];
 
   return (
     <AppLayout title="AI Disease Scan" subtitle="AI-Powered Diagnostics">
       <ScrollView
+        ref={scrollRef}
         style={{ flex: 1 }}
         contentContainerStyle={{ padding: spacing.lg }}
         showsVerticalScrollIndicator={false}
       >
+        {/* Mode switch */}
+        <View style={styles.modeSwitch}>
+          {([
+            { key: 'maize', label: 'Maize crop', icon: 'leaf-outline' },
+            { key: 'livestock', label: 'Livestock', icon: 'paw-outline' },
+          ] as const).map(m => (
+            <TouchableOpacity
+              key={m.key}
+              style={[styles.modeBtn, mode === m.key && styles.modeBtnActive]}
+              onPress={() => setMode(m.key)}
+            >
+              <Ionicons name={m.icon} size={16} color={mode === m.key ? '#fff' : colors.textSecondary} />
+              <Text style={[styles.modeText, mode === m.key && styles.modeTextActive]}>{m.label}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+
+        {mode === 'maize' ? (
+          <MaizeScanner onShowReport={() => scrollRef.current?.scrollTo({ y: 0, animated: true })} />
+        ) : (
+        <>
         {/* Scanner Card */}
         <View style={styles.scanCard}>
           <View style={styles.scanHeader}>
@@ -129,12 +117,12 @@ export default function AIScannerPage() {
             </View>
             <View>
               <Text style={styles.scanTitle}>Disease Analysis Engine</Text>
-              <Text style={styles.scanSubtitle}>Powered by AI - Describe symptoms for instant diagnosis</Text>
+              <Text style={styles.scanSubtitle}>Describe the signs for an AI suggestion. A vet confirms it.</Text>
             </View>
           </View>
 
           {/* Animal Type Selection */}
-          <Text style={styles.fieldLabel}>Animal / Crop Type</Text>
+          <Text style={styles.fieldLabel}>Animal Type</Text>
           <View style={styles.typeGrid}>
             {animalTypes.map(t => (
               <TouchableOpacity
@@ -194,15 +182,24 @@ export default function AIScannerPage() {
               <Text style={styles.resultTitle}>Analysis Complete</Text>
             </View>
 
-            {/* Diagnosis */}
+            {result.reportToStateVet && (
+              <View style={styles.stateVetBox}>
+                <Ionicons name="warning" size={20} color={colors.error} />
+                <Text style={styles.stateVetText}>
+                  This could be a controlled disease. By law it must be reported to the state veterinarian. Keep the
+                  animals apart and do not move or sell any until a veterinarian has checked them.
+                </Text>
+              </View>
+            )}
+
+            {/* Possible condition */}
             <View style={styles.diagnosisBox}>
-              <Text style={styles.diagnosisLabel}>Diagnosis</Text>
+              <Text style={styles.diagnosisLabel}>Possible condition</Text>
               <Text style={styles.diagnosisValue}>{result.diagnosis}</Text>
               <View style={styles.diagnosisMeta}>
-                <View style={styles.confidenceBar}>
-                  <View style={[styles.confidenceFill, { width: `${result.confidence}%` }]} />
-                </View>
-                <Text style={styles.confidenceText}>{result.confidence}% confidence</Text>
+                <Text style={styles.confidenceText}>
+                  {result.vetRecommended ? 'AI suggestion. Ask a veterinarian to confirm.' : 'AI suggestion, not a diagnosis.'}
+                </Text>
                 <StatusBadge status={result.severity} size="md" />
               </View>
             </View>
@@ -220,7 +217,6 @@ export default function AIScannerPage() {
               <Ionicons name="time" size={18} color={colors.warning} />
               <View>
                 <Text style={styles.urgencyLabel}>Urgency: {result.urgency}</Text>
-                <Text style={styles.urgencyRecovery}>Est. Recovery: {result.estimatedRecovery}</Text>
               </View>
               {result.quarantineRequired && (
                 <View style={styles.quarantineBadge}>
@@ -243,11 +239,11 @@ export default function AIScannerPage() {
               </View>
             )}
 
-            {/* Treatments */}
-            {result.treatments?.length > 0 && (
+            {/* First steps */}
+            {result.firstSteps?.length > 0 && (
               <View style={styles.section}>
-                <Text style={styles.sectionLabel}>Recommended Treatments</Text>
-                {result.treatments.map((t, i) => (
+                <Text style={styles.sectionLabel}>What to do now</Text>
+                {result.firstSteps.map((t, i) => (
                   <View key={i} style={styles.treatmentItem}>
                     <View style={styles.treatmentNum}>
                       <Text style={styles.treatmentNumText}>{i + 1}</Text>
@@ -285,13 +281,15 @@ export default function AIScannerPage() {
                   </View>
                   <View style={{ flex: 1 }}>
                     <Text style={styles.historyDiagnosis}>{scan.diagnosis || 'Unknown'}</Text>
-                    <Text style={styles.historyMeta}>{scan.scan_type} | {scan.confidence}% confidence</Text>
+                    <Text style={styles.historyMeta}>{scan.scan_type} | {new Date(scan.created_at).toLocaleDateString()}</Text>
                   </View>
                 </View>
                 <StatusBadge status={scan.severity || 'info'} />
               </View>
             ))}
           </View>
+        )}
+        </>
         )}
 
         <View style={{ height: 40 }} />
@@ -301,6 +299,17 @@ export default function AIScannerPage() {
 }
 
 const styles = StyleSheet.create({
+  modeSwitch: {
+    flexDirection: 'row', backgroundColor: colors.surface, borderRadius: borderRadius.full, padding: 4,
+    marginBottom: spacing.lg, borderWidth: 1, borderColor: colors.border, alignSelf: 'flex-start',
+  },
+  modeBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 6,
+    paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: borderRadius.full,
+  },
+  modeBtnActive: { backgroundColor: colors.primary },
+  modeText: { fontSize: fontSize.sm, fontWeight: '600', color: colors.textSecondary },
+  modeTextActive: { color: '#fff' },
   scanCard: {
     backgroundColor: colors.surface,
     borderRadius: borderRadius.lg,
@@ -351,15 +360,17 @@ const styles = StyleSheet.create({
   diagnosisLabel: { fontSize: fontSize.xs, color: colors.textTertiary, fontWeight: '600', textTransform: 'uppercase', letterSpacing: 0.5 },
   diagnosisValue: { fontSize: fontSize.xxl, fontWeight: '800', color: colors.text, marginVertical: spacing.sm },
   diagnosisMeta: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  confidenceBar: { flex: 1, height: 6, backgroundColor: colors.border, borderRadius: 3, overflow: 'hidden' },
-  confidenceFill: { height: '100%', backgroundColor: colors.primary, borderRadius: 3 },
-  confidenceText: { fontSize: fontSize.xs, color: colors.textSecondary, fontWeight: '600' },
+  confidenceText: { flex: 1, fontSize: fontSize.xs, color: colors.textSecondary, fontWeight: '600' },
+  stateVetBox: {
+    flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm,
+    backgroundColor: colors.errorBg, borderRadius: borderRadius.md, padding: spacing.md, marginBottom: spacing.lg,
+  },
+  stateVetText: { flex: 1, fontSize: fontSize.sm, fontWeight: '600', color: colors.error, lineHeight: 20 },
   urgencyBox: {
     flexDirection: 'row', alignItems: 'center', gap: spacing.md,
     backgroundColor: colors.warningBg, borderRadius: borderRadius.md, padding: spacing.md, marginBottom: spacing.lg,
   },
   urgencyLabel: { fontSize: fontSize.sm, fontWeight: '600', color: colors.text },
-  urgencyRecovery: { fontSize: fontSize.xs, color: colors.textSecondary },
   quarantineBadge: {
     flexDirection: 'row', alignItems: 'center', gap: 4, marginLeft: 'auto',
     backgroundColor: colors.errorBg, paddingHorizontal: spacing.sm, paddingVertical: 2, borderRadius: borderRadius.full,

@@ -57,6 +57,12 @@ const statusConfig: Record<string, { bg: string; text: string; label?: string }>
   mature: { bg: '#dbeafe', text: '#2563eb' },
   harvest: { bg: '#fce7f3', text: '#db2777' },
   
+  // AgriVoice crop reports
+  ai_analysed: { bg: colors.infoBg, text: colors.info, label: 'AI suggestions' },
+  awaiting_expert: { bg: colors.warningBg, text: colors.warning, label: 'Waiting for expert' },
+  needs_info: { bg: '#fff1f2', text: '#e11d48', label: 'Needs more info' },
+  verified: { bg: colors.successBg, text: colors.success, label: 'Expert verified' },
+
   // Default
   default: { bg: '#f1f5f9', text: '#64748b' },
 };

@@ -30,3 +30,7 @@ expo-env.d.ts
 .env.*
 !.env.example
 google-service-account.json
+
+# IDE settings and Supabase CLI cache
+.idea/
+supabase/.temp/

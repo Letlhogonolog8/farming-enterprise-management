@@ -7,40 +7,49 @@ export async function registerForPushNotifications(): Promise<string | null> {
 
   Notifications.setNotificationHandler({
     handleNotification: async () => ({
-      shouldShowAlert: true,
+      shouldShowBanner: true,
+      shouldShowList: true,
       shouldPlaySound: true,
       shouldSetBadge: true,
     }),
   });
 
-  const { status: existingStatus } = await Notifications.getPermissionsAsync();
-  let finalStatus = existingStatus;
+  // Callers fire-and-forget this after login, so it must never reject. Push tokens are
+  // unavailable in Expo Go on Android (SDK 53+) and on builds without FCM configured.
+  try {
+    const { status: existingStatus } = await Notifications.getPermissionsAsync();
+    let finalStatus = existingStatus;
 
-  if (existingStatus !== 'granted') {
-    const { status } = await Notifications.requestPermissionsAsync();
-    finalStatus = status;
+    if (existingStatus !== 'granted') {
+      const { status } = await Notifications.requestPermissionsAsync();
+      finalStatus = status;
+    }
+
+    if (finalStatus !== 'granted') return null;
+
+    if (Platform.OS === 'android') {
+      await Notifications.setNotificationChannelAsync('agrifarm-alerts', {
+        name: 'Farm Alerts',
+        importance: Notifications.AndroidImportance.MAX,
+        vibrationPattern: [0, 250, 250, 250],
+        lightColor: '#059669',
+      });
+    }
+
+    return (await Notifications.getExpoPushTokenAsync()).data;
+  } catch (e) {
+    console.warn('Push notifications unavailable:', e instanceof Error ? e.message : e);
+    return null;
   }
-
-  if (finalStatus !== 'granted') return null;
-
-  const token = (await Notifications.getExpoPushTokenAsync()).data;
-
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('agrifarm-alerts', {
-      name: 'Farm Alerts',
-      importance: Notifications.AndroidImportance.MAX,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#059669',
-    });
-  }
-
-  return token;
 }
 
 export async function scheduleLocalNotification(title: string, body: string, delaySeconds = 1) {
   await Notifications.scheduleNotificationAsync({
     content: { title, body, sound: true },
-    trigger: { seconds: delaySeconds },
+    trigger: {
+      type: Notifications.SchedulableTriggerInputTypes.TIME_INTERVAL,
+      seconds: delaySeconds,
+    },
   });
 }
 

@@ -8,6 +8,7 @@ import { supabase } from '../lib/supabase';
 import { appStore, hydrateAppStore, persistAppState, useAppStore } from '../lib/store';
 import { colors, darkColors } from '../lib/theme';
 import { registerForPushNotifications, addNotificationListener, addNotificationResponseListener } from '../lib/notifications';
+import { canAccessRoute, homeRouteForRole, normalizeRole } from '../lib/permissions';
 
 const queryClient = new QueryClient();
 
@@ -87,11 +88,16 @@ export default function RootLayout() {
     });
 
     // Listen for auth changes
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(async (_event, session) => {
-      const authed = !!session;
-      setIsAuthenticated(authed);
-      await syncSessionUser(session);
-      if (session) void registerForPushNotifications();
+    const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
+      setIsAuthenticated(!!session);
+      // Supabase holds its auth lock while this callback runs. Awaiting a
+      // Supabase query here (as syncSessionUser does) deadlocks every later
+      // request whenever a stored session is refreshed at startup. Run it after.
+      setTimeout(() => {
+        void syncSessionUser(session).then(() => {
+          if (session) void registerForPushNotifications();
+        });
+      }, 0);
     });
 
     // Handle foreground notifications
@@ -113,6 +119,7 @@ export default function RootLayout() {
   }, []);
 
   // Route protection
+  const role = storeState.currentUser?.role;
   useEffect(() => {
     if (!isReady) return;
     const onLoginPage = segments[0] === 'login';
@@ -120,9 +127,16 @@ export default function RootLayout() {
     if (!isAuthenticated && !onLoginPage) {
       router.replace('/login' as any);
     } else if (isAuthenticated && onLoginPage) {
-      router.replace('/' as any);
+      router.replace(homeRouteForRole(role) as any);
+    } else if (
+      isAuthenticated &&
+      normalizeRole(role) === 'extension_officer' &&
+      !canAccessRoute(role, `/${segments[0] ?? ''}`)
+    ) {
+      // Extension officers only work in the expert case queue, not in farm records.
+      router.replace('/expert-cases' as any);
     }
-  }, [isReady, isAuthenticated, segments]);
+  }, [isReady, isAuthenticated, segments, role]);
 
   if (!isReady) {
     return (
@@ -149,6 +163,7 @@ export default function RootLayout() {
         <Stack.Screen name="purchase-orders" />
         <Stack.Screen name="ai-scanner" />
         <Stack.Screen name="alerts" />
+        <Stack.Screen name="expert-cases" />
         <Stack.Screen name="workflows" />
         <Stack.Screen name="reports" />
         <Stack.Screen name="profile" />

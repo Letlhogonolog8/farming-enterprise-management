@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Dimensions, Modal, Pressable, Alert } from 'react-native';
+import { View, Text, StyleSheet, TouchableOpacity, ScrollView, Dimensions, Modal, Pressable } from 'react-native';
+import { Alert } from '../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import { useRouter, usePathname } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -32,6 +33,7 @@ const navItems: NavItem[] = [
   { key: 'finance', label: 'Finance', icon: 'wallet-outline', route: '/finance' },
   { key: 'ai-scanner', label: 'AI Disease Scan', icon: 'scan-outline', route: '/ai-scanner' },
   { key: 'alerts', label: 'Alerts', icon: 'notifications-outline', route: '/alerts', badge: 6 },
+  { key: 'expert-cases', label: 'Expert Cases', icon: 'clipboard-outline', route: '/expert-cases' },
   { key: 'workflows', label: 'Workflows', icon: 'git-branch-outline', route: '/workflows' },
   { key: 'reports', label: 'Reports', icon: 'bar-chart-outline', route: '/reports' },
   { key: 'profile', label: 'My Profile', icon: 'person-outline', route: '/profile' },
@@ -145,7 +147,7 @@ export default function AppLayout({ children, title, subtitle }: AppLayoutProps)
 
             {/* Nav Items */}
             <ScrollView style={styles.navList} showsVerticalScrollIndicator={false}>
-              <Text style={styles.navSection}>MAIN MENU</Text>
+              {mainNavItems.length > 0 && <Text style={styles.navSection}>MAIN MENU</Text>}
               {mainNavItems.map(item => (
                 <TouchableOpacity
                   key={item.key}
@@ -168,7 +170,7 @@ export default function AppLayout({ children, title, subtitle }: AppLayoutProps)
                 </TouchableOpacity>
               ))}
 
-              <Text style={styles.navSection}>OPERATIONS</Text>
+              {operationsNavItems.length > 0 && <Text style={styles.navSection}>OPERATIONS</Text>}
               {operationsNavItems.map(item => (
                 <TouchableOpacity
                   key={item.key}
@@ -186,7 +188,7 @@ export default function AppLayout({ children, title, subtitle }: AppLayoutProps)
                 </TouchableOpacity>
               ))}
 
-              <Text style={styles.navSection}>MANAGEMENT</Text>
+              {managementNavItems.length > 0 && <Text style={styles.navSection}>MANAGEMENT</Text>}
               {managementNavItems.map(item => (
                 <TouchableOpacity
                   key={item.key}

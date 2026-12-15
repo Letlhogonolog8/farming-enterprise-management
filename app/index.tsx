@@ -15,7 +15,7 @@ import { colors, borderRadius, spacing, fontSize } from '../lib/theme';
 import { timeAgo } from '../lib/agrivoice';
 import { loadDashboard, type DashboardData } from '../lib/dashboard';
 import { useLanguage, useLanguageSupport } from '../lib/language';
-import { canAccessRoute } from '../lib/permissions';
+import { canAccessRoute, canSeeFinance } from '../lib/permissions';
 import { useAppStore } from '../lib/store';
 
 const COULD_NOT_LOAD = 'Could not load this. Pull down to try again.';
@@ -46,12 +46,13 @@ export default function Dashboard() {
   const [language, setLanguage] = useLanguage();
   const support = useLanguageSupport();
   const farmId = state.currentFarm?.id;
+  const seesMoney = canSeeFinance(state.currentUser?.role);
   const firstName = state.currentUser?.name?.split(' ')[0];
   const now = new Date();
 
   const load = useCallback(async () => {
-    if (farmId) setData(await loadDashboard(farmId));
-  }, [farmId]);
+    if (farmId) setData(await loadDashboard(farmId, seesMoney));
+  }, [farmId, seesMoney]);
 
   // Every time the page is shown, so a check made on another page is counted when you come back.
   useFocusEffect(useCallback(() => { void load(); }, [load]));
@@ -184,23 +185,34 @@ export default function Dashboard() {
             iconBg="#eff6ff"
             subtitle={data?.crops ? plural(data.crops.hectares, 'hectare') : undefined}
           />
-          <KPICard
-            title="Income This Month"
-            value={data?.money ? rand(data.money.income) : '–'}
-            icon="trending-up-outline"
-            iconColor="#10b981"
-            iconBg="#ecfdf5"
-            subtitle={data?.money ? `${rand(data.money.expenses)} in expenses` : undefined}
-          />
+          {seesMoney ? (
+            <KPICard
+              title="Income This Month"
+              value={data?.money ? rand(data.money.income) : '–'}
+              icon="trending-up-outline"
+              iconColor="#10b981"
+              iconBg="#ecfdf5"
+              subtitle={data?.money ? `${rand(data.money.expenses)} in expenses` : undefined}
+            />
+          ) : (
+            <KPICard
+              title="Pending Tasks"
+              value={data?.workflows?.pending ?? '–'}
+              icon="time-outline"
+              iconColor="#f59e0b"
+              iconBg="#fffbeb"
+              subtitle="Waiting for approval"
+            />
+          )}
         </View>
 
         {/* Charts, only where the farm has recorded something */}
-        {!!data?.money?.incomeByDay.some((d) => d.value > 0) && (
+        {seesMoney && !!data?.money?.incomeByDay.some((d) => d.value > 0) && (
           <View style={styles.chart}>
             <MiniChart title="Income, Last 7 Days (R)" data={data.money.incomeByDay} type="bar" height={160} />
           </View>
         )}
-        {!!data?.money?.expensesByCategory.length && (
+        {seesMoney && !!data?.money?.expensesByCategory.length && (
           <View style={styles.chart}>
             <MiniChart title="Expenses This Month (R)" data={data.money.expensesByCategory} type="horizontal" />
           </View>

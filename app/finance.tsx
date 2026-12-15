@@ -3,6 +3,8 @@ import { View, Text, StyleSheet, ScrollView, TouchableOpacity, RefreshControl } 
 import { Alert } from '../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import AppLayout from '../components/AppLayout';
+import Card from '../components/Card';
+import EmptyState from '../components/EmptyState';
 import KPICard from '../components/KPICard';
 import DataTable from '../components/DataTable';
 import StatusBadge from '../components/StatusBadge';
@@ -12,10 +14,25 @@ import PaginationControls from '../components/PaginationControls';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
+import { canSeeFinance } from '../lib/permissions';
 
 const PAGE_SIZE = 50;
 
 export default function FinancePage() {
+  const [state] = useAppStore();
+  if (canSeeFinance(state.currentUser?.role)) return <Finance />;
+  return (
+    <AppLayout title="Finance" subtitle="P&L, Cash Flow & Profitability">
+      <View style={{ padding: spacing.lg }}>
+        <Card title="Restricted">
+          <EmptyState icon="lock-closed-outline" text="Only administrators, farm managers and accountants can see finance." />
+        </Card>
+      </View>
+    </AppLayout>
+  );
+}
+
+function Finance() {
   const [state] = useAppStore();
   const [transactions, setTransactions] = useState<any[]>([]);
   const [refreshing, setRefreshing] = useState(false);

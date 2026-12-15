@@ -145,7 +145,8 @@ async function loadWorkflows(farmId: string) {
   return { pending: count ?? 0, latest: data ?? [] };
 }
 
-export async function loadDashboard(farmId: string): Promise<DashboardData> {
+/** `withMoney` is false for people who may not see finance; `money` is then null. */
+export async function loadDashboard(farmId: string, withMoney: boolean): Promise<DashboardData> {
   const orNull = async <T>(what: string, work: Promise<T>): Promise<T | null> => {
     try {
       return await work;
@@ -161,7 +162,7 @@ export async function loadDashboard(farmId: string): Promise<DashboardData> {
     orNull('livestock', loadLivestock(farmId)),
     orNull('poultry', loadPoultry(farmId)),
     orNull('crops', loadCrops(farmId)),
-    orNull('transactions', loadMoney(farmId)),
+    withMoney ? orNull('transactions', loadMoney(farmId)) : null,
     orNull('workflows', loadWorkflows(farmId)),
   ]);
   return { reportCounts, latestReports, alerts, livestock, poultry, crops, money, workflows };

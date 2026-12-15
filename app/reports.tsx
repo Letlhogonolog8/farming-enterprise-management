@@ -11,9 +11,11 @@ import KPICard from '../components/KPICard';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
+import { canSeeFinance } from '../lib/permissions';
 
 export default function ReportsPage() {
   const [state] = useAppStore();
+  const seesMoney = canSeeFinance(state.currentUser?.role);
   const [refreshing, setRefreshing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [data, setData] = useState<any>({
@@ -27,18 +29,20 @@ export default function ReportsPage() {
         supabase.from('livestock').select('*', { count: 'exact', head: true }).eq('farm_id', state.currentFarm?.id),
         supabase.from('poultry_flocks').select('current_count').eq('farm_id', state.currentFarm?.id),
         supabase.from('crops').select('*', { count: 'exact', head: true }).eq('farm_id', state.currentFarm?.id).eq('status', 'active'),
-        supabase.rpc('get_farm_summary', { p_farm_id: state.currentFarm?.id }),
-        supabase.from('transactions').select('amount, transaction_type, category').eq('farm_id', state.currentFarm?.id).limit(500),
+        seesMoney ? supabase.rpc('get_farm_summary', { p_farm_id: state.currentFarm?.id }) : null,
+        seesMoney
+          ? supabase.from('transactions').select('amount, transaction_type, category').eq('farm_id', state.currentFarm?.id).limit(500)
+          : null,
         supabase.from('alerts').select('*', { count: 'exact', head: true }).eq('farm_id', state.currentFarm?.id).eq('is_resolved', false),
         supabase.from('workflows').select('*', { count: 'exact', head: true }).eq('farm_id', state.currentFarm?.id).eq('status', 'pending'),
         supabase.from('customers').select('*', { count: 'exact', head: true }).eq('org_id', state.currentOrg?.id),
       ]);
 
-      const transactions = tRes.data || [];
-      const revenue = Number(summaryRes.data?.revenue ?? transactions
+      const transactions = tRes?.data || [];
+      const revenue = Number(summaryRes?.data?.revenue ?? transactions
         .filter((t: any) => t.transaction_type === 'income')
         .reduce((s: number, t: any) => s + (parseFloat(String(t.amount)) || 0), 0));
-      const expenses = Number(summaryRes.data?.expenses ?? transactions
+      const expenses = Number(summaryRes?.data?.expenses ?? transactions
         .filter((t: any) => t.transaction_type === 'expense')
         .reduce((s: number, t: any) => s + (parseFloat(String(t.amount)) || 0), 0));
       const totalPoultry = (pRes.data || []).reduce((s: number, f: any) => s + (f.current_count || 0), 0);
@@ -58,7 +62,7 @@ export default function ReportsPage() {
     }
   };
 
-  useEffect(() => { loadData(); }, [state.currentFarm?.id, state.currentOrg?.id]);
+  useEffect(() => { loadData(); }, [state.currentFarm?.id, state.currentOrg?.id, seesMoney]);
   const onRefresh = async () => { setRefreshing(true); await loadData(); setRefreshing(false); };
 
   const exportReport = async () => {
@@ -78,6 +82,21 @@ export default function ReportsPage() {
           </td>
         </tr>`
       ).join('');
+
+      const moneySummary = !seesMoney ? '' : `
+        <div class="section">Financial Summary</div>
+        <div class="grid">
+          <div class="card"><div class="card-val">R${(data.revenue / 1000).toFixed(1)}k</div><div class="card-label">Revenue</div></div>
+          <div class="card"><div class="card-val" style="color:#ef4444">R${(data.expenses / 1000).toFixed(1)}k</div><div class="card-label">Expenses</div></div>
+          <div class="card"><div class="card-val" style="color:${net >= 0 ? '#059669' : '#ef4444'}">R${(net / 1000).toFixed(1)}k</div><div class="card-label">Net Profit</div></div>
+          <div class="card"><div class="card-val">${margin}%</div><div class="card-label">Margin</div></div>
+        </div>`;
+      const moneyTable = !seesMoney ? '' : `
+        <div class="section">Recent Transactions (last 50)</div>
+        <table>
+          <thead><tr><th>Date</th><th>Type</th><th>Category</th><th style="text-align:right">Amount</th></tr></thead>
+          <tbody>${txRows || '<tr><td colspan="4" style="text-align:center;color:#94a3b8">No transactions</td></tr>'}</tbody>
+        </table>`;
 
       const html = `
         <!DOCTYPE html><html><head><meta charset="utf-8"/>
@@ -99,13 +118,7 @@ export default function ReportsPage() {
         <h1>AgriFarm Enterprise Suite</h1>
         <div class="sub">Executive Report &mdash; ${state.currentFarm?.name || 'All Farms'} &mdash; Generated ${now}</div>
 
-        <div class="section">Financial Summary</div>
-        <div class="grid">
-          <div class="card"><div class="card-val">R${(data.revenue / 1000).toFixed(1)}k</div><div class="card-label">Revenue</div></div>
-          <div class="card"><div class="card-val" style="color:#ef4444">R${(data.expenses / 1000).toFixed(1)}k</div><div class="card-label">Expenses</div></div>
-          <div class="card"><div class="card-val" style="color:${net >= 0 ? '#059669' : '#ef4444'}">R${(net / 1000).toFixed(1)}k</div><div class="card-label">Net Profit</div></div>
-          <div class="card"><div class="card-val">${margin}%</div><div class="card-label">Margin</div></div>
-        </div>
+        ${moneySummary}
 
         <div class="section">Farm Overview</div>
         <div class="grid">
@@ -117,11 +130,7 @@ export default function ReportsPage() {
           <div class="card"><div class="card-val">${data.workflows}</div><div class="card-label">Pending Tasks</div></div>
         </div>
 
-        <div class="section">Recent Transactions (last 50)</div>
-        <table>
-          <thead><tr><th>Date</th><th>Type</th><th>Category</th><th style="text-align:right">Amount</th></tr></thead>
-          <tbody>${txRows || '<tr><td colspan="4" style="text-align:center;color:#94a3b8">No transactions</td></tr>'}</tbody>
-        </table>
+        ${moneyTable}
 
         <div class="footer">Confidential &mdash; AgriFarm Enterprise Suite &mdash; ${now}</div>
         </body></html>`;
@@ -169,7 +178,7 @@ export default function ReportsPage() {
     { title: 'Livestock Health Report', desc: 'Animal health status, treatments, and vaccination records', icon: 'medkit' as const, color: colors.chart1 },
     { title: 'Poultry Production Report', desc: 'Egg production, mortality rates, and feed conversion', icon: 'egg' as const, color: colors.chart3 },
     { title: 'Crop Yield Analysis', desc: 'Growth stages, yield estimates, and harvest predictions', icon: 'leaf' as const, color: colors.chart2 },
-    { title: 'Financial Summary', desc: 'P&L statement, cash flow, and profitability analysis', icon: 'wallet' as const, color: colors.chart4 },
+    { title: 'Financial Summary', desc: 'P&L statement, cash flow, and profitability analysis', icon: 'wallet' as const, color: colors.chart4, money: true },
     { title: 'Inventory Valuation', desc: 'Stock levels, reorder alerts, and supply chain metrics', icon: 'cube' as const, color: colors.chart5 },
     { title: 'Sales Performance', desc: 'Revenue trends, customer analysis, and order pipeline', icon: 'trending-up' as const, color: colors.chart6 },
   ];
@@ -191,26 +200,37 @@ export default function ReportsPage() {
             onPress: () => { if (!exporting) void exportReport(); },
           }}
         >
-          <View style={styles.execGrid}>
-            <View style={styles.execItem}>
-              <Text style={styles.execValue}>R{(data.revenue / 1000).toFixed(1)}k</Text>
-              <Text style={styles.execLabel}>Revenue</Text>
+          {!seesMoney ? (
+            <View style={styles.execGrid}>
+              {enterpriseOverview.map((item) => (
+                <View key={item.label} style={styles.execItem}>
+                  <Text style={styles.execValue}>{item.value.toLocaleString()}</Text>
+                  <Text style={styles.execLabel}>{item.label}</Text>
+                </View>
+              ))}
             </View>
-            <View style={styles.execItem}>
-              <Text style={[styles.execValue, { color: colors.error }]}>R{(data.expenses / 1000).toFixed(1)}k</Text>
-              <Text style={styles.execLabel}>Expenses</Text>
+          ) : (
+            <View style={styles.execGrid}>
+              <View style={styles.execItem}>
+                <Text style={styles.execValue}>R{(data.revenue / 1000).toFixed(1)}k</Text>
+                <Text style={styles.execLabel}>Revenue</Text>
+              </View>
+              <View style={styles.execItem}>
+                <Text style={[styles.execValue, { color: colors.error }]}>R{(data.expenses / 1000).toFixed(1)}k</Text>
+                <Text style={styles.execLabel}>Expenses</Text>
+              </View>
+              <View style={styles.execItem}>
+                <Text style={[styles.execValue, { color: data.revenue - data.expenses >= 0 ? colors.success : colors.error }]}>
+                  R{((data.revenue - data.expenses) / 1000).toFixed(1)}k
+                </Text>
+                <Text style={styles.execLabel}>Net Profit</Text>
+              </View>
+              <View style={styles.execItem}>
+                <Text style={styles.execValue}>{data.revenue > 0 ? (((data.revenue - data.expenses) / data.revenue) * 100).toFixed(0) : 0}%</Text>
+                <Text style={styles.execLabel}>Margin</Text>
+              </View>
             </View>
-            <View style={styles.execItem}>
-              <Text style={[styles.execValue, { color: data.revenue - data.expenses >= 0 ? colors.success : colors.error }]}>
-                R{((data.revenue - data.expenses) / 1000).toFixed(1)}k
-              </Text>
-              <Text style={styles.execLabel}>Net Profit</Text>
-            </View>
-            <View style={styles.execItem}>
-              <Text style={styles.execValue}>{data.revenue > 0 ? (((data.revenue - data.expenses) / data.revenue) * 100).toFixed(0) : 0}%</Text>
-              <Text style={styles.execLabel}>Margin</Text>
-            </View>
-          </View>
+          )}
         </Card>
 
         <View style={styles.kpiRow}>
@@ -221,15 +241,15 @@ export default function ReportsPage() {
         {/* Charts */}
         <View style={{ gap: spacing.lg, marginVertical: spacing.md }}>
           <MiniChart title="Enterprise Overview" data={enterpriseOverview} type="horizontal" />
-          <MiniChart title="Revenue by Source" data={revenueBySource} type="donut" />
-          <MiniChart title="Expense Categories" data={expenseByCategory} type="horizontal" />
+          {seesMoney && <MiniChart title="Revenue by Source" data={revenueBySource} type="donut" />}
+          {seesMoney && <MiniChart title="Expense Categories" data={expenseByCategory} type="horizontal" />}
         </View>
 
         {/* Report Templates */}
         <View style={styles.reportsSection}>
           <Text style={styles.reportsTitle}>Report Templates</Text>
           <Text style={styles.reportsSubtitle}>Generate detailed reports for any module</Text>
-          {reportCards.map((report, i) => (
+          {reportCards.filter((report) => seesMoney || !report.money).map((report, i) => (
             <TouchableOpacity key={i} style={styles.reportCard}>
               <View style={[styles.reportIcon, { backgroundColor: report.color + '15' }]}>
                 <Ionicons name={report.icon} size={22} color={report.color} />

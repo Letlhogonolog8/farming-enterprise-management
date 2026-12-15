@@ -47,6 +47,11 @@ export function canAccessRoute(role: string | null | undefined, route: string) {
   return true;
 }
 
+/** Income, expenses and transactions. supabase_finance_access.sql enforces the same rule in the database. */
+export function canSeeFinance(role: string | null | undefined) {
+  return canAccessRoute(role, '/finance');
+}
+
 export function homeRouteForRole(role: string | null | undefined) {
   return normalizeRole(role) === 'extension_officer' ? '/expert-cases' : '/';
 }

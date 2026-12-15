@@ -16,6 +16,7 @@ import { colors, borderRadius, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
 import { refreshOpenAlerts } from '../lib/alerts';
+import { canSeeFinance } from '../lib/permissions';
 import { dateKey, sumBy } from '../lib/dashboard';
 
 const LOW_FEED_TITLE = 'Low feed stock';
@@ -98,7 +99,8 @@ export default function FeedingPage() {
     setCalcResult(dailyReq);
   };
 
-  // Feed bought in the last six months, from Finance.
+  // Feed bought in the last six months, from Finance: only for people who may see it.
+  const seesMoney = canSeeFinance(state.currentUser?.role);
   const { data: feedCosts } = useQuery({
     queryKey: ['feed-costs', state.currentFarm?.id],
     queryFn: async () => {
@@ -122,7 +124,7 @@ export default function FeedingPage() {
         };
       });
     },
-    enabled: !!state.currentFarm?.id,
+    enabled: seesMoney && !!state.currentFarm?.id,
   });
 
   const { data: feedStock, refetch: refetchStock } = useQuery({
@@ -211,7 +213,11 @@ export default function FeedingPage() {
         </View>
         <View style={styles.kpiRow}>
           <KPICard title="Feed Items Low" value={feedStock ? lowFeed.length : '–'} icon="alert-circle-outline" iconColor="#ef4444" iconBg="#fef2f2" />
-          <KPICard title="Feed Cost This Month" value={costThisMonth === undefined ? '–' : `R${Math.round(costThisMonth).toLocaleString()}`} icon="cash-outline" iconColor="#3b82f6" iconBg="#eff6ff" />
+          {seesMoney ? (
+            <KPICard title="Feed Cost This Month" value={costThisMonth === undefined ? '–' : `R${Math.round(costThisMonth).toLocaleString()}`} icon="cash-outline" iconColor="#3b82f6" iconBg="#eff6ff" />
+          ) : (
+            <KPICard title="Feed Items" value={feedStock?.length ?? '–'} icon="cube-outline" iconColor="#3b82f6" iconBg="#eff6ff" />
+          )}
         </View>
 
         <FilterChips options={tabs} value={tab} onChange={setTab} style={styles.tabs} />
@@ -287,9 +293,11 @@ export default function FeedingPage() {
               )}
             </Card>
 
-            <View style={{ marginBottom: spacing.lg }}>
-              <MiniChart title="Feed Cost, Last 6 Months (R)" data={feedCosts ?? []} type="bar" height={180} />
-            </View>
+            {seesMoney && (
+              <View style={{ marginBottom: spacing.lg }}>
+                <MiniChart title="Feed Cost, Last 6 Months (R)" data={feedCosts ?? []} type="bar" height={180} />
+              </View>
+            )}
 
             <View style={{ marginBottom: spacing.lg }}>
               <MiniChart title="Planned Feed per Week (kg)" data={weeklyByGroup} type="horizontal" />

@@ -2,15 +2,19 @@ import React, { useState, useEffect } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, RefreshControl } from 'react-native';
 import { Alert as RNAlert } from '../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
+import { useQueryClient } from '@tanstack/react-query';
 import AppLayout from '../components/AppLayout';
 import AlertCard from '../components/AlertCard';
 import KPICard from '../components/KPICard';
 import { colors, borderRadius, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
+import { watchTable } from '../lib/live';
+import { refreshOpenAlerts } from '../lib/alerts';
 
 export default function AlertsPage() {
   const [state] = useAppStore();
+  const queryClient = useQueryClient();
   const [alerts, setAlerts] = useState<any[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [filter, setFilter] = useState('all');
@@ -25,6 +29,7 @@ export default function AlertsPage() {
         .limit(200);
       if (error) throw error;
       setAlerts(data || []);
+      void refreshOpenAlerts(queryClient);
     } catch (e: any) {
       RNAlert.alert('Error', e.message || 'Failed to load alerts');
     }
@@ -33,14 +38,7 @@ export default function AlertsPage() {
   useEffect(() => {
     loadData();
 
-    const channel = supabase
-      .channel(`alerts-changes-${state.currentFarm?.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'alerts', filter: `farm_id=eq.${state.currentFarm?.id}` }, () => loadData())
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
+    return watchTable('alerts', `farm_id=eq.${state.currentFarm?.id}`, () => loadData());
   }, [state.currentFarm?.id]);
   const onRefresh = async () => { setRefreshing(true); await loadData(); setRefreshing(false); };
 

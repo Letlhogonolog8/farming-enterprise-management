@@ -123,7 +123,7 @@ export default function SalesPage() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
       >
         <View style={styles.kpiRow}>
-          <KPICard title="Total Revenue" value={`R${(totalRevenue / 1000).toFixed(1)}k`} icon="cash-outline" iconColor="#059669" iconBg="#ecfdf5" change="+18.2%" changeType="up" />
+          <KPICard title="Total Revenue" value={`R${(totalRevenue / 1000).toFixed(1)}k`} icon="cash-outline" iconColor="#059669" iconBg="#ecfdf5" />
           <KPICard title="Customers" value={customers.length} icon="people-outline" iconColor="#3b82f6" iconBg="#eff6ff" />
         </View>
         <View style={styles.kpiRow}>

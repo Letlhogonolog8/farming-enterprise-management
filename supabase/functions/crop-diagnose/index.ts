@@ -7,12 +7,33 @@
 //   CROP_AI_MODEL   optional model override for the chosen provider; must accept image input.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { encodeBase64 } from 'jsr:@std/encoding@^1/base64';
-import { callModel, corsHeaders, json, NOT_CONFIGURED, parseModelJson, pickProvider, providerError } from '../_shared/ai-provider.ts';
-import { buildSystemPrompt, buildUserText, sanitizeAnalysis } from './analysis.ts';
+import { callModel, corsHeaders, json, NOT_CONFIGURED, parseModelJson, pickProvider, type Provider, providerError } from '../_shared/ai-provider.ts';
+import { LANGUAGES, type LanguageCode, toLanguage, translateFields, translatorFor } from '../_shared/translate.ts';
+import {
+  analysisToFields,
+  buildSystemPrompt,
+  buildUserText,
+  type CropAnalysis,
+  fieldsToTranslation,
+  MAIZE_CONDITIONS,
+  sanitizeAnalysis,
+} from './analysis.ts';
 
 const BUCKET = 'crop-photos';
 const DAILY_LIMIT_PER_USER = 20;
 const OR_ELSE = 'send the report to an extension officer';
+
+/** The analysis with the farmer-facing text translated, or null when that is not possible right now. */
+async function translateAnalysis(provider: Provider | null, analysis: CropAnalysis, language: LanguageCode): Promise<CropAnalysis | null> {
+  const { translation: _old, ...english } = analysis;
+  const result = await translateFields(provider, analysisToFields(english), language, MAIZE_CONDITIONS);
+  return result ? { ...english, translation: fieldsToTranslation(english, result.fields, language, result.by) } : null;
+}
+
+const notAvailable = (language: LanguageCode) =>
+  `Answers in ${LANGUAGES[language]} are not set up yet, so this is in English. Ask your administrator to set up translation.`;
+const translationFailed = (language: LanguageCode) =>
+  `The answer could not be translated into ${LANGUAGES[language]} just now, so this is in English. Try "Translate" again in a minute.`;
 
 Deno.serve(async (req: Request) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -31,12 +52,31 @@ Deno.serve(async (req: Request) => {
     const { data: { user } } = await userClient.auth.getUser();
     if (!user) return json({ success: false, error: 'Please sign in again.' }, 401);
 
-    const provider = pickProvider('CROP_AI_MODEL');
-    if (!provider) return json({ success: false, error: NOT_CONFIGURED }, 503);
-
     const body = await req.json().catch(() => ({}));
     const reportId = body?.reportId;
     if (typeof reportId !== 'string') return json({ success: false, error: 'reportId is required' }, 400);
+    const language = toLanguage(body?.language);
+    const provider = pickProvider('CROP_AI_MODEL');
+    const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
+
+    // Translate-only: the farmer wants an existing result in (another) language. Anyone who can read the
+    // report may ask; only the translation inside ai_result changes.
+    if (body?.mode === 'translate') {
+      const { data: row, error } = await userClient.from('crop_reports').select('id, ai_result').eq('id', reportId).maybeSingle();
+      if (error) throw error;
+      if (!row) return json({ success: false, error: 'Report not found' }, 404);
+      const current = row.ai_result as CropAnalysis | null;
+      if (!current?.possibleCauses) return json({ success: false, error: 'There is no AI answer to translate yet.' }, 409);
+      if (language === 'en' || current.translation?.language === language) return json({ success: true, analysis: current });
+      if (!translatorFor(language, provider !== null)) return json({ success: false, error: notAvailable(language) }, 501);
+      const translated = await translateAnalysis(provider, current, language);
+      if (!translated) return json({ success: false, error: translationFailed(language) }, 502);
+      const { error: saveError } = await admin.from('crop_reports').update({ ai_result: translated }).eq('id', row.id);
+      if (saveError) throw saveError;
+      return json({ success: true, analysis: translated });
+    }
+
+    if (!provider) return json({ success: false, error: NOT_CONFIGURED }, 503);
 
     // 2. Load the report as the user, so row-level security decides access.
     const { data: report, error: reportError } = await userClient
@@ -51,7 +91,6 @@ Deno.serve(async (req: Request) => {
     }
 
     // 3. Per-user daily limit to protect the AI budget.
-    const admin = createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } });
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
     const { count, error: countError } = await admin
       .from('crop_reports')
@@ -118,9 +157,21 @@ Deno.serve(async (req: Request) => {
       }, 502);
     }
 
-    const analysis = sanitizeAnalysis(parsed);
+    let analysis = sanitizeAnalysis(parsed);
 
-    // 6. Save it. Clients cannot write AI fields themselves, so this uses the service role.
+    // 6. Farmer's language. If it cannot be translated now, the farmer still gets the English answer.
+    let notice: string | null = null;
+    if (language !== 'en') {
+      if (!translatorFor(language, true)) {
+        notice = notAvailable(language);
+      } else {
+        const translated = await translateAnalysis(provider, analysis, language);
+        if (translated) analysis = translated;
+        else notice = translationFailed(language);
+      }
+    }
+
+    // 7. Save it. Clients cannot write AI fields themselves, so this uses the service role.
     const { error: updateError } = await admin
       .from('crop_reports')
       .update({
@@ -133,7 +184,7 @@ Deno.serve(async (req: Request) => {
       .in('status', ['submitted', 'ai_analysed']);
     if (updateError) throw updateError;
 
-    return json({ success: true, analysis });
+    return json({ success: true, analysis, notice });
   } catch (err) {
     console.error('crop-diagnose failed', err);
     return json({ success: false, error: 'Something went wrong. Please try again.' }, 500);

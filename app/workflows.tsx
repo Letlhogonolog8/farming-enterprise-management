@@ -10,6 +10,7 @@ import FormModal from '../components/FormModal';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
+import { watchTable } from '../lib/live';
 
 export default function WorkflowsPage() {
   const [state] = useAppStore();
@@ -96,16 +97,9 @@ export default function WorkflowsPage() {
   ];
 
   useEffect(() => {
-    const channel = supabase
-      .channel(`workflows-changes-${state.currentFarm?.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'workflows', filter: `farm_id=eq.${state.currentFarm?.id}` }, () => {
-        queryClient.invalidateQueries({ queryKey: ['workflows', state.currentFarm?.id] });
-      })
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
+    return watchTable('workflows', `farm_id=eq.${state.currentFarm?.id}`, () => {
+      queryClient.invalidateQueries({ queryKey: ['workflows', state.currentFarm?.id] });
+    });
   }, [queryClient, state.currentFarm?.id]);
 
   return (

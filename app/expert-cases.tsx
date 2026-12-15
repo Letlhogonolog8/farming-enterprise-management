@@ -4,6 +4,11 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AppLayout from '../components/AppLayout';
+import Button from '../components/Button';
+import Card from '../components/Card';
+import EmptyState from '../components/EmptyState';
+import FilterChips from '../components/FilterChips';
+import KPICard from '../components/KPICard';
 import StatusBadge from '../components/StatusBadge';
 import CropPhotos from '../components/CropPhotos';
 import CropAnalysisCard from '../components/CropAnalysisCard';
@@ -11,23 +16,32 @@ import { Alert } from '../lib/alert';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
 import {
   MAIZE_CONDITIONS,
+  countExpertCases,
   loadExpertCases,
   reviewCropReport,
   stageLabel,
   timeAgo,
   type AiAssessment,
   type ExpertCase,
+  type ExpertCaseCounts,
 } from '../lib/agrivoice';
 
 type Tab = 'awaiting_expert' | 'needs_info' | 'verified';
 
+const emptyText: Record<Tab, string> = {
+  awaiting_expert: 'No cases to review. Farmers send them here from their maize checks.',
+  needs_info: 'No farmers owe you an answer.',
+  verified: 'No verified cases yet.',
+};
+
 const tabs: { key: Tab; label: string }[] = [
-  { key: 'awaiting_expert', label: 'To review' },
-  { key: 'needs_info', label: 'Waiting for farmer' },
+  { key: 'awaiting_expert', label: 'To Review' },
+  { key: 'needs_info', label: 'Waiting for Farmer' },
   { key: 'verified', label: 'Verified' },
 ];
 
 const OTHER = 'Other';
+const problems = [...MAIZE_CONDITIONS, OTHER].map((name) => ({ key: name as string, label: name as string }));
 
 const assessments: { key: AiAssessment; label: string }[] = [
   { key: 'agrees', label: 'AI was right' },
@@ -43,8 +57,10 @@ export default function ExpertCasesPage() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [counts, setCounts] = useState<ExpertCaseCounts | null>(null);
 
   const load = useCallback(async () => {
+    countExpertCases().then(setCounts, () => setCounts(null));
     try {
       setCases(await loadExpertCases(tab));
       setError(null);
@@ -68,42 +84,39 @@ export default function ExpertCasesPage() {
   };
 
   return (
-    <AppLayout title="Expert Cases" subtitle="AgriVoice farmer reports">
+    <AppLayout title="Expert Cases" subtitle="AgriVoice Farmer Reports">
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={{ padding: spacing.lg }}
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
       >
-        <Text style={styles.intro}>
-          Farmers sent these maize reports for expert review. Check the photos, then confirm the problem or ask for
-          more information. Your rating of the AI suggestion helps measure how reliable it is.
-        </Text>
+        <View style={styles.kpiRow}>
+          <KPICard title="To Review" value={counts?.toReview ?? '–'} icon="clipboard-outline" iconColor="#f59e0b" iconBg="#fffbeb" />
+          <KPICard title="Waiting for Farmer" value={counts?.waitingForFarmer ?? '–'} icon="chatbubble-ellipses-outline" iconColor="#ef4444" iconBg="#fef2f2" />
+        </View>
+        <View style={styles.kpiRow}>
+          <KPICard title="Verified" value={counts?.verified ?? '–'} icon="checkmark-circle-outline" iconColor="#10b981" iconBg="#ecfdf5" />
+          <KPICard
+            title="AI Was Right"
+            value={counts?.aiRated ? `${counts.aiRight} of ${counts.aiRated}` : '–'}
+            icon="analytics-outline"
+            iconColor="#3b82f6"
+            iconBg="#eff6ff"
+            subtitle={counts && !counts.aiRated ? 'No ratings yet' : 'From officer ratings'}
+          />
+        </View>
 
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabs}>
-          {tabs.map((t) => (
-            <TouchableOpacity
-              key={t.key}
-              style={[styles.tab, tab === t.key && styles.tabActive]}
-              onPress={() => setTab(t.key)}
-            >
-              <Text style={[styles.tabText, tab === t.key && styles.tabTextActive]}>{t.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
+        <FilterChips options={tabs} value={tab} onChange={setTab} style={styles.tabs} />
 
         {loading ? (
           <ActivityIndicator color={colors.primary} style={{ marginTop: spacing.xxxl }} />
         ) : error ? (
-          <View style={styles.empty}>
-            <Ionicons name="alert-circle-outline" size={40} color={colors.error} />
-            <Text style={styles.emptyText}>{error}</Text>
-          </View>
+          <Card><EmptyState icon="alert-circle-outline" color={colors.error} text={error} /></Card>
         ) : cases.length === 0 ? (
-          <View style={styles.empty}>
-            <Ionicons name="checkmark-done-circle-outline" size={40} color={colors.success} />
-            <Text style={styles.emptyText}>No cases here.</Text>
-          </View>
+          <Card>
+            <EmptyState icon="checkmark-done-circle-outline" color={colors.success} text={emptyText[tab]} />
+          </Card>
         ) : (
           cases.map((item) => (
             <CaseCard
@@ -131,6 +144,9 @@ function CaseCard({ item, open, onToggle, onReviewed }: {
   return (
     <View style={styles.card}>
       <TouchableOpacity style={styles.cardHeader} onPress={onToggle}>
+        <View style={styles.cardIcon}>
+          <Ionicons name="leaf" size={20} color={colors.primary} />
+        </View>
         <View style={{ flex: 1 }}>
           <Text style={styles.cardTitle}>Maize · {stageLabel(item.growth_stage)}</Text>
           <Text style={styles.meta}>
@@ -147,7 +163,7 @@ function CaseCard({ item, open, onToggle, onReviewed }: {
             <Text style={styles.hint}>No AI suggestion</Text>
           )}
         </View>
-        <StatusBadge status={item.status} />
+        <View><StatusBadge status={item.status} /></View>
         <Ionicons name={open ? 'chevron-up' : 'chevron-down'} size={18} color={colors.textTertiary} />
       </TouchableOpacity>
       {open && <CaseDetail item={item} onReviewed={onReviewed} />}
@@ -248,17 +264,7 @@ function CaseDetail({ item, onReviewed }: { item: ExpertCase; onReviewed: () => 
           <Text style={styles.reviewTitle}>Your review</Text>
 
           <Text style={styles.label}>Confirmed problem</Text>
-          <View style={styles.chips}>
-            {[...MAIZE_CONDITIONS, OTHER].map((c) => (
-              <TouchableOpacity
-                key={c}
-                style={[styles.chip, choice === c && styles.chipActive]}
-                onPress={() => setChoice(choice === c ? null : c)}
-              >
-                <Text style={[styles.chipText, choice === c && styles.chipTextActive]}>{c}</Text>
-              </TouchableOpacity>
-            ))}
-          </View>
+          <FilterChips options={problems} value={choice} onChange={(key) => setChoice(choice === key ? null : key)} />
           {choice === OTHER && (
             <TextInput
               style={[styles.input, { marginTop: spacing.sm }]}
@@ -285,40 +291,27 @@ function CaseDetail({ item, onReviewed }: { item: ExpertCase; onReviewed: () => 
           {!!item.ai_result && (
             <>
               <Text style={[styles.label, styles.spaced]}>Was the AI suggestion right?</Text>
-              <View style={styles.chips}>
-                {assessments.map((a) => (
-                  <TouchableOpacity
-                    key={a.key}
-                    style={[styles.chip, assessment === a.key && styles.chipActive]}
-                    onPress={() => setAssessment(assessment === a.key ? null : a.key)}
-                  >
-                    <Text style={[styles.chipText, assessment === a.key && styles.chipTextActive]}>{a.label}</Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
+              <FilterChips options={assessments} value={assessment} onChange={(key) => setAssessment(assessment === key ? null : key)} />
             </>
           )}
 
-          <TouchableOpacity
-            style={[styles.primaryBtn, !!busy && styles.btnDisabled]}
+          <Button
+            label="Confirm Diagnosis"
+            icon="checkmark-circle-outline"
             onPress={() => submit('verified')}
+            loading={busy === 'verified'}
             disabled={!!busy}
-          >
-            {busy === 'verified'
-              ? <ActivityIndicator color="#fff" size="small" />
-              : <Ionicons name="checkmark-circle-outline" size={18} color="#fff" />}
-            <Text style={styles.primaryBtnText}>Confirm diagnosis</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.outlineBtn, !!busy && styles.btnDisabled]}
+            style={styles.confirm}
+          />
+          <Button
+            variant="tint"
+            label="Ask the Farmer for More Information"
+            icon="help-circle-outline"
             onPress={() => submit('needs_info')}
+            loading={busy === 'needs_info'}
             disabled={!!busy}
-          >
-            {busy === 'needs_info'
-              ? <ActivityIndicator color={colors.primary} size="small" />
-              : <Ionicons name="help-circle-outline" size={18} color={colors.primary} />}
-            <Text style={styles.outlineBtnText}>Ask the farmer for more information</Text>
-          </TouchableOpacity>
+            style={styles.ask}
+          />
         </View>
       )}
     </View>
@@ -326,24 +319,19 @@ function CaseDetail({ item, onReviewed }: { item: ExpertCase; onReviewed: () => 
 }
 
 const styles = StyleSheet.create({
-  intro: { fontSize: fontSize.sm, color: colors.textSecondary, lineHeight: 19, marginBottom: spacing.md },
-  tabs: { marginBottom: spacing.lg, flexGrow: 0 },
-  tab: {
-    paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: borderRadius.full,
-    borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, marginRight: spacing.sm,
-  },
-  tabActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  tabText: { fontSize: fontSize.sm, fontWeight: '600', color: colors.textSecondary },
-  tabTextActive: { color: '#fff' },
-  empty: { alignItems: 'center', gap: spacing.sm, marginTop: spacing.xxxl },
-  emptyText: { fontSize: fontSize.md, color: colors.textSecondary, textAlign: 'center' },
+  kpiRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md },
+  tabs: { marginTop: spacing.xs, marginBottom: spacing.lg },
   card: {
     backgroundColor: colors.surface, borderRadius: borderRadius.lg, padding: spacing.lg, marginBottom: spacing.md,
     ...shadows.sm, borderWidth: 1, borderColor: colors.borderLight,
   },
-  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  cardTitle: { fontSize: fontSize.lg, fontWeight: '700', color: colors.text },
-  meta: { fontSize: fontSize.sm, color: colors.textTertiary, marginTop: 2 },
+  cardHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
+  cardIcon: {
+    width: 36, height: 36, borderRadius: borderRadius.md, backgroundColor: colors.primaryBg,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  cardTitle: { fontSize: fontSize.md, fontWeight: '700', color: colors.text },
+  meta: { fontSize: fontSize.xs, color: colors.textTertiary, marginTop: 2 },
   hint: { fontSize: fontSize.sm, color: colors.textSecondary, marginTop: spacing.xs, fontWeight: '600' },
   detail: { marginTop: spacing.lg, borderTopWidth: 1, borderTopColor: colors.borderLight, paddingTop: spacing.lg },
   block: { marginTop: spacing.lg },
@@ -357,32 +345,15 @@ const styles = StyleSheet.create({
   callText: { fontSize: fontSize.sm, fontWeight: '600', color: colors.primary },
   askedBox: { backgroundColor: '#fff1f2', borderRadius: borderRadius.md, padding: spacing.md },
   verifiedBox: { backgroundColor: colors.successBg, borderRadius: borderRadius.md, padding: spacing.md },
-  verdict: { fontSize: fontSize.xl, fontWeight: '800', color: colors.text, marginBottom: 4 },
+  verdict: { fontSize: fontSize.xl, fontWeight: '700', color: colors.text, marginBottom: 4 },
   reviewBox: { backgroundColor: colors.bg, borderRadius: borderRadius.md, padding: spacing.md, borderWidth: 1, borderColor: colors.border },
   reviewTitle: { fontSize: fontSize.lg, fontWeight: '700', color: colors.text, marginBottom: spacing.md },
   spaced: { marginTop: spacing.md },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  chip: {
-    paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: borderRadius.full,
-    borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface,
-  },
-  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  chipText: { fontSize: fontSize.sm, fontWeight: '500', color: colors.textSecondary },
-  chipTextActive: { color: '#fff' },
   input: {
     borderWidth: 1, borderColor: colors.border, borderRadius: borderRadius.md, padding: spacing.md,
     fontSize: fontSize.md, color: colors.text, backgroundColor: colors.surface,
   },
   notes: { height: 90 },
-  primaryBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm,
-    backgroundColor: colors.primary, borderRadius: borderRadius.md, paddingVertical: spacing.md, marginTop: spacing.lg,
-  },
-  primaryBtnText: { fontSize: fontSize.md, fontWeight: '700', color: '#fff' },
-  outlineBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm,
-    borderWidth: 1, borderColor: colors.primary, borderRadius: borderRadius.md, paddingVertical: spacing.md, marginTop: spacing.sm,
-  },
-  outlineBtnText: { fontSize: fontSize.md, fontWeight: '600', color: colors.primary },
-  btnDisabled: { opacity: 0.6 },
+  confirm: { marginTop: spacing.lg },
+  ask: { marginTop: spacing.sm },
 });

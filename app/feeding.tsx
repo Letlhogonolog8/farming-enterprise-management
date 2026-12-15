@@ -1,15 +1,38 @@
 import React, { useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, TextInput, ActivityIndicator, RefreshControl } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TextInput, ActivityIndicator, RefreshControl } from 'react-native';
 import { Alert as RNAlert } from '../lib/alert';
-import { Ionicons } from '@expo/vector-icons';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import AppLayout from '../components/AppLayout';
+import Button from '../components/Button';
+import Card from '../components/Card';
 import DataTable from '../components/DataTable';
+import EmptyState from '../components/EmptyState';
+import FilterChips from '../components/FilterChips';
 import FormModal from '../components/FormModal';
+import KPICard from '../components/KPICard';
+import StatusBadge from '../components/StatusBadge';
 import MiniChart from '../components/MiniChart';
-import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
+import { colors, borderRadius, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
+import { refreshOpenAlerts } from '../lib/alerts';
+import { dateKey, sumBy } from '../lib/dashboard';
+
+const LOW_FEED_TITLE = 'Low feed stock';
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+/** How many times a schedule's quantity is fed in a week. */
+const FEEDS_PER_WEEK: Record<string, number> = { 'Daily': 7, 'Twice a Day': 14, 'Weekly': 1 };
+const weeklyKg = (s: any) => (Number(s.quantity) || 0) * (FEEDS_PER_WEEK[s.frequency] ?? 7);
+const isLow = (item: any) => item.status === 'low_stock' || (!!item.reorder_level && item.quantity <= item.reorder_level);
+
+const calcAnimals = [
+  { key: 'Cow', label: 'Cow' },
+  { key: 'Pig', label: 'Pig' },
+  { key: 'Sheep', label: 'Sheep' },
+  { key: 'Chicken', label: 'Chicken' },
+] as const;
+type CalcAnimal = (typeof calcAnimals)[number]['key'];
 
 export default function FeedingPage() {
   const [state] = useAppStore();
@@ -18,7 +41,7 @@ export default function FeedingPage() {
   const [showAddModal, setShowAddModal] = useState(false);
 
   // Calculator State
-  const [calcAnimal, setCalcAnimal] = useState('Cow');
+  const [calcAnimal, setCalcAnimal] = useState<CalcAnimal>('Cow');
   const [calcWeight, setCalcWeight] = useState('');
   const [calcCount, setCalcCount] = useState('');
   const [calcResult, setCalcResult] = useState<number | null>(null);
@@ -31,7 +54,7 @@ export default function FeedingPage() {
         .select('*')
         .eq('farm_id', state.currentFarm?.id)
         .order('created_at', { ascending: false });
-        
+
       if (error) throw error;
       return data || [];
     },
@@ -75,24 +98,85 @@ export default function FeedingPage() {
     setCalcResult(dailyReq);
   };
 
-  const checkLowFeedMutation = useMutation({
-    mutationFn: async () => {
-      const { error } = await supabase.from('alerts').insert([{
-        farm_id: state.currentFarm?.id,
-        title: 'Low Feed Alert',
-        message: 'Feed stock for Alfalfa Hay is below 20% of required weekly consumption.',
-        severity: 'high',
-        alert_type: 'inventory',
-        is_resolved: false
-      }]);
+  // Feed bought in the last six months, from Finance.
+  const { data: feedCosts } = useQuery({
+    queryKey: ['feed-costs', state.currentFarm?.id],
+    queryFn: async () => {
+      const today = new Date();
+      const { data, error } = await supabase
+        .from('transactions')
+        .select('amount, transaction_date')
+        .eq('farm_id', state.currentFarm?.id)
+        .eq('transaction_type', 'expense')
+        .eq('category', 'feed')
+        .gte('transaction_date', dateKey(new Date(today.getFullYear(), today.getMonth() - 5, 1)));
       if (error) throw error;
+      return Array.from({ length: 6 }, (_, i) => {
+        const month = new Date(today.getFullYear(), today.getMonth() - 5 + i, 1);
+        const key = dateKey(month).slice(0, 7);
+        return {
+          label: MONTHS[month.getMonth()],
+          value: (data || [])
+            .filter(t => t.transaction_date?.startsWith(key))
+            .reduce((sum, t) => sum + (Number(t.amount) || 0), 0),
+        };
+      });
     },
-    onSuccess: () => {
-      RNAlert.alert('Alert Triggered', 'A low-feed alert has been dispatched to the alerts system.');
+    enabled: !!state.currentFarm?.id,
+  });
+
+  const { data: feedStock, refetch: refetchStock } = useQuery({
+    queryKey: ['feed-stock', state.currentFarm?.id],
+    queryFn: async () => {
+      const { data, error } = await supabase
+        .from('inventory')
+        .select('*')
+        .eq('farm_id', state.currentFarm?.id)
+        .eq('category', 'feed')
+        .order('item_name');
+      if (error) throw error;
+      return data || [];
     },
-    onError: () => {
-      RNAlert.alert('Warning', 'Could not create alert in DB. Ensure alerts table exists.');
-    }
+    enabled: !!state.currentFarm?.id,
+  });
+  const lowFeed = feedStock?.filter(isLow) ?? [];
+
+  const checkLowFeedMutation = useMutation({
+    mutationFn: async (): Promise<{ title: string; message: string }> => {
+      const { data: stock, error: stockError } = await refetchStock();
+      if (stockError) throw stockError;
+      if (!stock?.length) {
+        return { title: 'No feed in Inventory', message: 'Add your feed items in Inventory with a reorder level first.' };
+      }
+      const low = stock.filter(isLow);
+      if (low.length === 0) {
+        return { title: 'Feed stock is fine', message: 'No feed item is at or below its reorder level.' };
+      }
+      const message = low.map(i => `${i.item_name}: ${i.quantity} ${i.unit || ''}`.trim()).join(', ');
+      const { data: existing, error: existingError } = await supabase
+        .from('alerts')
+        .select('id')
+        .eq('farm_id', state.currentFarm?.id)
+        .eq('title', LOW_FEED_TITLE)
+        .eq('is_resolved', false)
+        .limit(1);
+      if (existingError) throw existingError;
+      const alert = { message: `At or below the reorder level: ${message}.`, severity: 'high' };
+      const { error } = existing?.length
+        ? await supabase.from('alerts').update(alert).eq('id', existing[0].id)
+        : await supabase.from('alerts').insert([{
+            ...alert,
+            farm_id: state.currentFarm?.id,
+            title: LOW_FEED_TITLE,
+            alert_type: 'inventory',
+            is_resolved: false,
+          }]);
+      if (error) throw error;
+      void refreshOpenAlerts(queryClient);
+      return { title: LOW_FEED_TITLE, message: `${message}. This is now in your Alerts.` };
+    },
+    onSuccess: ({ title, message }) => RNAlert.alert(title, message),
+    onError: (err: any) => RNAlert.alert('Could not check the stock', err.message || 'Please try again.'),
   });
 
   const tabs = [
@@ -109,20 +193,9 @@ export default function FeedingPage() {
     { key: 'frequency', title: 'Frequency', width: 100 },
   ];
 
-  const consumptionData = [
-    { label: 'Cattle', value: 1200, color: colors.chart1 },
-    { label: 'Poultry', value: 450, color: colors.chart2 },
-    { label: 'Pigs', value: 800, color: colors.chart3 },
-    { label: 'Sheep', value: 300, color: colors.chart4 },
-  ];
-
-  const costData = [
-    { label: 'Jan', value: 2400 },
-    { label: 'Feb', value: 2600 },
-    { label: 'Mar', value: 2100 },
-    { label: 'Apr', value: 2800 },
-    { label: 'May', value: 2900 },
-  ];
+  const weeklyByGroup = sumBy(schedules, s => s.animal_group, weeklyKg);
+  const weeklyTotal = schedules.reduce((sum, s) => sum + weeklyKg(s), 0);
+  const costThisMonth = feedCosts?.[feedCosts.length - 1]?.value;
 
   return (
     <AppLayout title="Smart Feeding" subtitle="Feed Schedules & Nutritional Requirements">
@@ -132,55 +205,36 @@ export default function FeedingPage() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.primary} />}
       >
-        
-        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: spacing.lg }}>
-          {tabs.map(t => (
-            <TouchableOpacity
-              key={t.key}
-              style={[styles.tab, tab === t.key && styles.tabActive]}
-              onPress={() => setTab(t.key)}
-            >
-              <Ionicons name={t.icon} size={16} color={tab === t.key ? '#fff' : colors.textSecondary} />
-              <Text style={[styles.tabText, tab === t.key && styles.tabTextActive]}>{t.label}</Text>
-            </TouchableOpacity>
-          ))}
-        </ScrollView>
+        <View style={styles.kpiRow}>
+          <KPICard title="Feeding Schedules" value={schedules.length} icon="calendar-outline" iconColor="#059669" iconBg="#ecfdf5" />
+          <KPICard title="Planned per Week" value={`${Math.round(weeklyTotal).toLocaleString()} kg`} icon="nutrition-outline" iconColor="#f59e0b" iconBg="#fffbeb" />
+        </View>
+        <View style={styles.kpiRow}>
+          <KPICard title="Feed Items Low" value={feedStock ? lowFeed.length : '–'} icon="alert-circle-outline" iconColor="#ef4444" iconBg="#fef2f2" />
+          <KPICard title="Feed Cost This Month" value={costThisMonth === undefined ? '–' : `R${Math.round(costThisMonth).toLocaleString()}`} icon="cash-outline" iconColor="#3b82f6" iconBg="#eff6ff" />
+        </View>
+
+        <FilterChips options={tabs} value={tab} onChange={setTab} style={styles.tabs} />
 
         {tab === 'schedules' && (
           <View>
-            <TouchableOpacity style={styles.addButton} onPress={() => setShowAddModal(true)}>
-              <Ionicons name="add" size={20} color="#fff" />
-              <Text style={styles.addButtonText}>Add Schedule</Text>
-            </TouchableOpacity>
-            
             {isLoading ? (
               <ActivityIndicator size="large" color={colors.primary} style={{ marginTop: 40 }} />
             ) : (
               <DataTable
-                title="Feeding Schedules"
+                title={`Feeding Schedules (${schedules.length})`}
                 columns={columns}
                 data={schedules}
+                actions={[{ label: 'Add Schedule', icon: 'add-circle-outline', onPress: () => setShowAddModal(true) }]}
               />
             )}
           </View>
         )}
 
         {tab === 'calculator' && (
-          <View style={styles.card}>
-            <Text style={styles.cardTitle}>Feed Requirement Calculator</Text>
-            
-            <Text style={styles.inputLabel}>Animal Type</Text>
-            <View style={styles.animalTypeRow}>
-              {['Cow', 'Pig', 'Sheep', 'Chicken'].map(a => (
-                <TouchableOpacity 
-                  key={a} 
-                  style={[styles.animalChip, calcAnimal === a && styles.animalChipActive]}
-                  onPress={() => setCalcAnimal(a)}
-                >
-                  <Text style={[styles.animalChipText, calcAnimal === a && styles.animalChipTextActive]}>{a}</Text>
-                </TouchableOpacity>
-              ))}
-            </View>
+          <Card title="Feed Requirement Calculator">
+            <Text style={[styles.inputLabel, { marginTop: 0 }]}>Animal Type</Text>
+            <FilterChips options={calcAnimals} value={calcAnimal} onChange={setCalcAnimal} />
 
             <Text style={styles.inputLabel}>Average Weight per Animal (kg)</Text>
             <TextInput
@@ -201,9 +255,7 @@ export default function FeedingPage() {
               keyboardType="numeric"
             />
 
-            <TouchableOpacity style={styles.calcButton} onPress={handleCalculate}>
-              <Text style={styles.calcButtonText}>Calculate</Text>
-            </TouchableOpacity>
+            <Button label="Calculate" icon="calculator-outline" onPress={handleCalculate} style={styles.calcButton} />
 
             {calcResult !== null && (
               <View style={styles.resultBox}>
@@ -212,27 +264,35 @@ export default function FeedingPage() {
                 <Text style={styles.resultSubtext}>Total per week: {(calcResult * 7).toFixed(2)} kg</Text>
               </View>
             )}
-          </View>
+          </Card>
         )}
 
         {tab === 'insights' && (
           <View>
-            <View style={styles.alertBox}>
-              <View style={{ flex: 1 }}>
-                <Text style={styles.alertBoxTitle}>Low Feed Monitoring</Text>
-                <Text style={styles.alertBoxText}>Automatically alerts when feed stock goes below required thresholds.</Text>
-              </View>
-              <TouchableOpacity style={styles.alertBtn} onPress={() => checkLowFeedMutation.mutate()} disabled={checkLowFeedMutation.isPending}>
-                {checkLowFeedMutation.isPending ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.alertBtnText}>Run Check</Text>}
-              </TouchableOpacity>
-            </View>
-            
+            <Card
+              title={`Feed in Stock (${feedStock?.length ?? 0})`}
+              subtitle="From Inventory. The check adds an alert when an item is at or below its reorder level."
+              action={{ label: 'Run Check', icon: 'search-outline', onPress: () => { if (!checkLowFeedMutation.isPending) checkLowFeedMutation.mutate(); } }}
+            >
+              {!feedStock?.length ? (
+                <EmptyState text="No feed items in Inventory yet" />
+              ) : (
+                feedStock.map(item => (
+                  <View key={item.id} style={styles.stockRow}>
+                    <Text style={styles.stockName}>{item.item_name}</Text>
+                    <Text style={styles.stockQty}>{Number(item.quantity).toLocaleString()} {item.unit}</Text>
+                    <View><StatusBadge status={isLow(item) ? 'low_stock' : 'in_stock'} /></View>
+                  </View>
+                ))
+              )}
+            </Card>
+
             <View style={{ marginBottom: spacing.lg }}>
-              <MiniChart title="Monthly Feed Cost (R)" data={costData} type="bar" height={180} />
+              <MiniChart title="Feed Cost, Last 6 Months (R)" data={feedCosts ?? []} type="bar" height={180} />
             </View>
-            
+
             <View style={{ marginBottom: spacing.lg }}>
-              <MiniChart title="Monthly Consumption (kg)" data={consumptionData} type="horizontal" />
+              <MiniChart title="Planned Feed per Week (kg)" data={weeklyByGroup} type="horizontal" />
             </View>
           </View>
         )}
@@ -258,44 +318,15 @@ export default function FeedingPage() {
 }
 
 const styles = StyleSheet.create({
-  tab: {
-    flexDirection: 'row', alignItems: 'center', gap: 6,
-    paddingHorizontal: spacing.lg, paddingVertical: spacing.sm, borderRadius: 999,
-    backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, marginRight: spacing.sm,
-  },
-  tabActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  tabText: { fontSize: fontSize.sm, color: colors.textSecondary, fontWeight: '500' },
-  tabTextActive: { color: '#fff' },
-  card: {
-    backgroundColor: colors.surface, borderRadius: borderRadius.lg, padding: spacing.xl,
-    marginBottom: spacing.lg, ...shadows.sm, borderWidth: 1, borderColor: colors.borderLight,
-  },
-  cardTitle: { fontSize: fontSize.lg, fontWeight: '700', color: colors.text, marginBottom: spacing.lg },
-  addButton: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
-    backgroundColor: colors.primary, paddingHorizontal: spacing.lg, paddingVertical: spacing.md,
-    borderRadius: borderRadius.md, alignSelf: 'flex-start', marginBottom: spacing.lg,
-  },
-  addButtonText: { color: '#fff', fontWeight: '600', fontSize: fontSize.md },
-  inputLabel: { fontSize: fontSize.sm, fontWeight: '600', color: colors.text, marginBottom: spacing.xs, marginTop: spacing.md },
+  kpiRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md },
+  tabs: { marginTop: spacing.xs, marginBottom: spacing.lg },
+  inputLabel: { fontSize: fontSize.sm, fontWeight: '600', color: colors.text, marginBottom: spacing.sm, marginTop: spacing.lg },
   input: {
     borderWidth: 1, borderColor: colors.border, borderRadius: borderRadius.md,
     paddingHorizontal: spacing.md, paddingVertical: spacing.md, fontSize: fontSize.md,
     color: colors.text, backgroundColor: colors.bg,
   },
-  animalTypeRow: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm, marginTop: spacing.xs },
-  animalChip: {
-    paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: borderRadius.md,
-    borderWidth: 1, borderColor: colors.border, backgroundColor: colors.bg,
-  },
-  animalChipActive: { backgroundColor: colors.primaryBg, borderColor: colors.primary },
-  animalChipText: { color: colors.textSecondary, fontWeight: '500' },
-  animalChipTextActive: { color: colors.primary, fontWeight: '700' },
-  calcButton: {
-    backgroundColor: colors.chart2, borderRadius: borderRadius.md,
-    paddingVertical: spacing.md, alignItems: 'center', marginTop: spacing.xl,
-  },
-  calcButtonText: { color: '#fff', fontSize: fontSize.md, fontWeight: '600' },
+  calcButton: { marginTop: spacing.lg },
   resultBox: {
     marginTop: spacing.xl, padding: spacing.lg, backgroundColor: colors.primaryBg,
     borderRadius: borderRadius.md, alignItems: 'center',
@@ -303,13 +334,10 @@ const styles = StyleSheet.create({
   resultLabel: { fontSize: fontSize.sm, color: colors.primary, fontWeight: '600' },
   resultValue: { fontSize: 24, fontWeight: '800', color: colors.primary, marginVertical: spacing.xs },
   resultSubtext: { fontSize: fontSize.xs, color: colors.primary, opacity: 0.8 },
-  alertBox: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.md, padding: spacing.lg,
-    backgroundColor: '#fffbeb', borderRadius: borderRadius.md, borderWidth: 1, borderColor: '#fcd34d',
-    marginBottom: spacing.lg,
+  stockRow: {
+    flexDirection: 'row', alignItems: 'center', gap: spacing.md,
+    paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.borderLight,
   },
-  alertBoxTitle: { fontSize: fontSize.md, fontWeight: '700', color: '#b45309' },
-  alertBoxText: { fontSize: fontSize.sm, color: '#d97706', marginTop: 2 },
-  alertBtn: { backgroundColor: '#f59e0b', paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: borderRadius.sm },
-  alertBtnText: { color: '#fff', fontWeight: '600', fontSize: fontSize.sm },
+  stockName: { flex: 1, fontSize: fontSize.sm, fontWeight: '600', color: colors.text },
+  stockQty: { fontSize: fontSize.sm, color: colors.textSecondary },
 });

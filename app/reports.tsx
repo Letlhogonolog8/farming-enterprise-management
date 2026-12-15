@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { View, Text, StyleSheet, ScrollView, TouchableOpacity, RefreshControl, ActivityIndicator } from 'react-native';
+import { View, Text, StyleSheet, ScrollView, TouchableOpacity, RefreshControl } from 'react-native';
 import { Alert } from '../lib/alert';
 import { Ionicons } from '@expo/vector-icons';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import AppLayout from '../components/AppLayout';
+import Card from '../components/Card';
 import MiniChart from '../components/MiniChart';
 import KPICard from '../components/KPICard';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
@@ -159,7 +160,7 @@ export default function ReportsPage() {
 
   const enterpriseOverview = [
     { label: 'Livestock', value: data.livestock },
-    { label: 'Poultry', value: Math.round(data.poultry / 100) },
+    { label: 'Poultry', value: data.poultry },
     { label: 'Crops', value: data.crops },
     { label: 'Customers', value: data.customers },
   ];
@@ -182,17 +183,14 @@ export default function ReportsPage() {
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
       >
         {/* Executive Summary */}
-        <View style={styles.execCard}>
-          <View style={styles.execHeader}>
-            <Ionicons name="analytics" size={22} color={colors.primary} />
-            <Text style={styles.execTitle}>Executive Summary</Text>
-          </View>
-          <TouchableOpacity style={styles.exportBtn} onPress={exportReport} disabled={exporting}>
-            {exporting
-              ? <ActivityIndicator size="small" color="#fff" />
-              : <><Ionicons name="download-outline" size={16} color="#fff" /><Text style={styles.exportBtnText}>Export PDF</Text></>
-            }
-          </TouchableOpacity>
+        <Card
+          title="Executive Summary"
+          action={{
+            label: exporting ? 'Exporting…' : 'Export PDF',
+            icon: 'download-outline',
+            onPress: () => { if (!exporting) void exportReport(); },
+          }}
+        >
           <View style={styles.execGrid}>
             <View style={styles.execItem}>
               <Text style={styles.execValue}>R{(data.revenue / 1000).toFixed(1)}k</Text>
@@ -213,7 +211,7 @@ export default function ReportsPage() {
               <Text style={styles.execLabel}>Margin</Text>
             </View>
           </View>
-        </View>
+        </Card>
 
         <View style={styles.kpiRow}>
           <KPICard title="Active Alerts" value={data.alerts} icon="alert-circle-outline" iconColor="#ef4444" iconBg="#fef2f2" />
@@ -222,7 +220,7 @@ export default function ReportsPage() {
 
         {/* Charts */}
         <View style={{ gap: spacing.lg, marginVertical: spacing.md }}>
-          <MiniChart title="Enterprise Overview" data={enterpriseOverview} type="bar" height={150} />
+          <MiniChart title="Enterprise Overview" data={enterpriseOverview} type="horizontal" />
           <MiniChart title="Revenue by Source" data={revenueBySource} type="donut" />
           <MiniChart title="Expense Categories" data={expenseByCategory} type="horizontal" />
         </View>
@@ -253,18 +251,6 @@ export default function ReportsPage() {
 
 const styles = StyleSheet.create({
   kpiRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md },
-  execCard: {
-    backgroundColor: colors.surface, borderRadius: borderRadius.lg, padding: spacing.xl,
-    marginBottom: spacing.lg, ...shadows.md, borderWidth: 1, borderColor: colors.borderLight,
-  },
-  execHeader: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, marginBottom: spacing.sm },
-  exportBtn: {
-    flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start',
-    backgroundColor: colors.primary, paddingHorizontal: spacing.md, paddingVertical: spacing.sm,
-    borderRadius: borderRadius.md, marginBottom: spacing.lg,
-  },
-  exportBtnText: { color: '#fff', fontSize: fontSize.sm, fontWeight: '600' },
-  execTitle: { fontSize: fontSize.lg, fontWeight: '700', color: colors.text },
   execGrid: { flexDirection: 'row' },
   execItem: { flex: 1, alignItems: 'center' },
   execValue: { fontSize: fontSize.xl, fontWeight: '800', color: colors.text },

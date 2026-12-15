@@ -55,9 +55,7 @@ export interface AppState {
   currentOrg: { id: string; name: string; slug: string } | null;
   currentFarm: { id: string; name: string; location: string } | null;
   currentUser: { id: string; name: string; role: string; email: string } | null;
-  sidebarOpen: boolean;
   activePage: string;
-  notifications: number;
   isHydrated: boolean;
   darkMode: boolean;
 }
@@ -74,9 +72,7 @@ const defaultState: AppState = {
     location: 'Springfield, IL',
   },
   currentUser: null,
-  sidebarOpen: false,
   activePage: 'dashboard',
-  notifications: 0,
   isHydrated: false,
   darkMode: false,
 };
@@ -87,7 +83,6 @@ const getPersistedSlice = (state: AppState) => ({
   currentOrg: state.currentOrg,
   currentFarm: state.currentFarm,
   currentUser: state.currentUser,
-  notifications: state.notifications,
   darkMode: state.darkMode,
 });
 

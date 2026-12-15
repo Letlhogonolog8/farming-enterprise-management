@@ -6,7 +6,15 @@
 //   LIVESTOCK_AI_MODEL  optional model override for the chosen provider.
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { callModel, corsHeaders, json, NOT_CONFIGURED, parseModelJson, pickProvider, providerError } from '../_shared/ai-provider.ts';
-import { ANIMAL_TYPES, buildSystemPrompt, buildUserText, sanitizeAnalysis } from './analysis.ts';
+import { LANGUAGES, toLanguage, translateFields, translatorFor } from '../_shared/translate.ts';
+import {
+  ANIMAL_TYPES,
+  buildSystemPrompt,
+  buildUserText,
+  fieldsToLivestockTranslation,
+  livestockToFields,
+  sanitizeAnalysis,
+} from './analysis.ts';
 
 const OR_ELSE = 'contact a veterinarian';
 
@@ -28,6 +36,7 @@ Deno.serve(async (req: Request) => {
     if (!description) return json({ success: false, error: 'Please describe the signs you see.' }, 400);
     const symptoms = typeof body?.symptoms === 'string' ? body.symptoms.trim().slice(0, 500) : '';
     const animalType = (ANIMAL_TYPES as readonly string[]).includes(body?.animalType) ? body.animalType : '';
+    const language = toLanguage(body?.language);
 
     const provider = pickProvider('LIVESTOCK_AI_MODEL');
     if (!provider) return json({ success: false, error: NOT_CONFIGURED }, 503);
@@ -53,7 +62,19 @@ Deno.serve(async (req: Request) => {
       return json({ success: false, error: `The AI check returned an unreadable answer. Please try again, or ${OR_ELSE}.` }, 502);
     }
 
-    return json({ success: true, analysis: sanitizeAnalysis(parsed), model: provider.model });
+    const analysis = sanitizeAnalysis(parsed);
+
+    // 3. Farmer's language; the English answer is still returned if translation is not possible.
+    let notice: string | null = null;
+    if (language !== 'en') {
+      const result = translatorFor(language, true)
+        ? await translateFields(provider, livestockToFields(analysis), language, [analysis.diagnosis])
+        : null;
+      if (result) analysis.translation = fieldsToLivestockTranslation(analysis, result.fields, language, result.by);
+      else notice = `This answer is in English: answers in ${LANGUAGES[language]} are not available right now.`;
+    }
+
+    return json({ success: true, analysis, notice, model: provider.model });
   } catch (err) {
     console.error('ai-disease-scan failed', err);
     return json({ success: false, error: 'Something went wrong. Please try again.' }, 500);

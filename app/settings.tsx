@@ -8,7 +8,7 @@ import StatusBadge from '../components/StatusBadge';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
-import { isAdminLike } from '../lib/permissions';
+import { canAccessRoute, isAdminLike } from '../lib/permissions';
 import { useThemeColors } from '../lib/useTheme';
 
 export default function SettingsPage() {
@@ -56,7 +56,7 @@ export default function SettingsPage() {
     )},
     { key: 'email', title: 'Email', width: 200 },
     { key: 'roles', title: 'Role', width: 110, render: (v: any) => (
-      <StatusBadge status={v?.name === 'Admin' ? 'critical' : v?.name === 'Farm Manager' ? 'high' : 'info'} />
+      <Text style={{ fontSize: 12, color: colors.textSecondary }}>{v?.name ?? 'No role'}</Text>
     )},
     { key: 'is_active', title: 'Status', width: 80, render: (v: boolean) => (
       <StatusBadge status={v ? 'active' : 'inactive'} />
@@ -76,20 +76,27 @@ export default function SettingsPage() {
     )},
   ];
 
-  // Permissions matrix
-  const permissionsMatrix = [
-    { module: 'Dashboard', admin: true, manager: true, vet: true, worker: true, accountant: true },
-    { module: 'Livestock', admin: true, manager: true, vet: true, worker: false, accountant: false },
-    { module: 'Poultry', admin: true, manager: true, vet: true, worker: false, accountant: false },
-    { module: 'Crops', admin: true, manager: true, vet: false, worker: false, accountant: false },
-    { module: 'Inventory', admin: true, manager: true, vet: false, worker: false, accountant: true },
-    { module: 'Sales', admin: true, manager: false, vet: false, worker: false, accountant: true },
-    { module: 'Finance', admin: true, manager: false, vet: false, worker: false, accountant: true },
-    { module: 'AI Scanner', admin: true, manager: true, vet: true, worker: false, accountant: false },
-    { module: 'Alerts', admin: true, manager: true, vet: true, worker: true, accountant: false },
-    { module: 'Workflows', admin: true, manager: true, vet: false, worker: true, accountant: false },
-    { module: 'Reports', admin: true, manager: true, vet: false, worker: false, accountant: true },
-    { module: 'Settings', admin: true, manager: false, vet: false, worker: false, accountant: false },
+  // Read from the rules the app enforces, so this table cannot disagree with what people really see.
+  const permissionRoles = [
+    { label: 'Admin', role: 'admin' },
+    { label: 'Mgr', role: 'farm_manager' },
+    { label: 'Vet', role: 'veterinarian' },
+    { label: 'Worker', role: 'field_worker' },
+    { label: 'Acct', role: 'accountant' },
+    { label: 'Officer', role: 'extension_officer' },
+  ];
+  const permissionPages = [
+    { label: 'Dashboard', route: '/' },
+    { label: 'AgriVoice', route: '/ai-scanner' },
+    { label: 'Expert Cases', route: '/expert-cases' },
+    { label: 'Alerts', route: '/alerts' },
+    { label: 'Farm Records', route: '/livestock' },
+    { label: 'Workflows', route: '/workflows' },
+    { label: 'Inventory', route: '/inventory' },
+    { label: 'Sales', route: '/sales' },
+    { label: 'Finance', route: '/finance' },
+    { label: 'Reports', route: '/reports' },
+    { label: 'Settings', route: '/settings' },
   ];
 
   return (
@@ -180,29 +187,30 @@ export default function SettingsPage() {
 
             {/* Permissions Matrix */}
             <View style={styles.card}>
-              <Text style={styles.cardTitle}>Permissions Matrix</Text>
+              <Text style={styles.cardTitle}>Who Can Open What</Text>
               <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                 <View>
                   <View style={styles.matrixHeader}>
-                    <View style={{ width: 100 }}><Text style={styles.matrixHeaderText}>Module</Text></View>
-                    <View style={{ width: 60, alignItems: 'center' }}><Text style={styles.matrixHeaderText}>Admin</Text></View>
-                    <View style={{ width: 60, alignItems: 'center' }}><Text style={styles.matrixHeaderText}>Mgr</Text></View>
-                    <View style={{ width: 60, alignItems: 'center' }}><Text style={styles.matrixHeaderText}>Vet</Text></View>
-                    <View style={{ width: 60, alignItems: 'center' }}><Text style={styles.matrixHeaderText}>Worker</Text></View>
-                    <View style={{ width: 60, alignItems: 'center' }}><Text style={styles.matrixHeaderText}>Acct</Text></View>
+                    <View style={{ width: 100 }}><Text style={styles.matrixHeaderText}>Page</Text></View>
+                    {permissionRoles.map(r => (
+                      <View key={r.role} style={{ width: 60, alignItems: 'center' }}><Text style={styles.matrixHeaderText}>{r.label}</Text></View>
+                    ))}
                   </View>
-                  {permissionsMatrix.map((row, i) => (
-                    <View key={i} style={[styles.matrixRow, i % 2 === 0 && { backgroundColor: '#fafbfc' }]}>
-                      <View style={{ width: 100 }}><Text style={styles.matrixModule}>{row.module}</Text></View>
-                      {[row.admin, row.manager, row.vet, row.worker, row.accountant].map((v, j) => (
-                        <View key={j} style={{ width: 60, alignItems: 'center' }}>
-                          <Ionicons
-                            name={v ? 'checkmark-circle' : 'close-circle'}
-                            size={18}
-                            color={v ? colors.success : colors.textTertiary}
-                          />
-                        </View>
-                      ))}
+                  {permissionPages.map((page, i) => (
+                    <View key={page.route} style={[styles.matrixRow, i % 2 === 0 && { backgroundColor: '#fafbfc' }]}>
+                      <View style={{ width: 100 }}><Text style={styles.matrixModule}>{page.label}</Text></View>
+                      {permissionRoles.map(r => {
+                        const allowed = canAccessRoute(r.role, page.route);
+                        return (
+                          <View key={r.role} style={{ width: 60, alignItems: 'center' }}>
+                            <Ionicons
+                              name={allowed ? 'checkmark-circle' : 'close-circle'}
+                              size={18}
+                              color={allowed ? colors.success : colors.textTertiary}
+                            />
+                          </View>
+                        );
+                      })}
                     </View>
                   ))}
                 </View>

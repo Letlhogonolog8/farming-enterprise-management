@@ -11,6 +11,7 @@ import PaginationControls from '../components/PaginationControls';
 import { colors, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
+import { watchTable } from '../lib/live';
 
 const PAGE_SIZE = 50;
 
@@ -47,19 +48,12 @@ export default function InventoryPage() {
   useEffect(() => {
     loadData();
 
-    const inventoryChannel = supabase
-      .channel(`inventory-changes-${state.currentFarm?.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'inventory', filter: `farm_id=eq.${state.currentFarm?.id}` }, () => loadData())
-      .subscribe();
-
-    const supplierChannel = supabase
-      .channel(`suppliers-changes-${state.currentOrg?.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'suppliers', filter: `org_id=eq.${state.currentOrg?.id}` }, () => loadData())
-      .subscribe();
+    const stopInventory = watchTable('inventory', `farm_id=eq.${state.currentFarm?.id}`, () => loadData());
+    const stopSuppliers = watchTable('suppliers', `org_id=eq.${state.currentOrg?.id}`, () => loadData());
 
     return () => {
-      void supabase.removeChannel(inventoryChannel);
-      void supabase.removeChannel(supplierChannel);
+      stopInventory();
+      stopSuppliers();
     };
   }, [itemPage, supplierPage, state.currentFarm?.id, state.currentOrg?.id]);
   const onRefresh = async () => { setRefreshing(true); await loadData(); setRefreshing(false); };
@@ -152,7 +146,7 @@ export default function InventoryPage() {
       >
         <View style={styles.kpiRow}>
           <KPICard title="Total SKUs" value={totalItems} icon="cube-outline" iconColor="#3b82f6" iconBg="#eff6ff" />
-          <KPICard title="Low Stock" value={lowStock} icon="alert-circle-outline" iconColor="#ef4444" iconBg="#fef2f2" change="Needs reorder" changeType="down" />
+          <KPICard title="Low Stock" value={lowStock} icon="alert-circle-outline" iconColor="#ef4444" iconBg="#fef2f2" change={lowStock > 0 ? 'Needs reorder' : undefined} changeType="down" />
         </View>
         <View style={styles.kpiRow}>
           <KPICard title="Stock Value" value={`R${(totalValue / 1000).toFixed(1)}k`} icon="cash-outline" iconColor="#059669" iconBg="#ecfdf5" />

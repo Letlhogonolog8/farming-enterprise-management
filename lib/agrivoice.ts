@@ -50,6 +50,18 @@ export interface CropAnalysis {
   urgency: 'low' | 'medium' | 'high';
   recommendExpert: boolean;
   expertReason: string;
+  /** Farmer-facing text in the farmer's language, written from the English above. Officers read the English. */
+  translation?: CropTranslation;
+}
+
+export interface CropTranslation {
+  language: string;
+  by: 'google' | 'ai';
+  summary: string;
+  possibleCauses: { whyItFits: string; howToConfirm: string }[];
+  followUpQuestions: string[];
+  nextSteps: string[];
+  expertReason: string;
 }
 
 export interface CropReport {
@@ -150,15 +162,51 @@ export async function createCropReport(input: {
   return data as CropReport;
 }
 
-/** Runs the AI check. Throws with a farmer-readable message on failure. */
-export async function analyseCropReport(reportId: string): Promise<CropAnalysis> {
-  const data = await invokeAiFunction<{ analysis: CropAnalysis }>('crop-diagnose', { reportId });
+/**
+ * Runs the AI check, with the farmer-facing text in `language` where that is set up.
+ * `notice` explains when the answer is in English instead. Throws with a farmer-readable message on failure.
+ */
+export async function analyseCropReport(reportId: string, language = 'en'): Promise<{ analysis: CropAnalysis; notice: string | null }> {
+  const data = await invokeAiFunction<{ analysis: CropAnalysis; notice?: string | null }>('crop-diagnose', { reportId, language });
+  return { analysis: data.analysis, notice: data.notice ?? null };
+}
+
+/** Translates an existing AI answer into `language` (saved on the report). */
+export async function translateCropReport(reportId: string, language: string): Promise<CropAnalysis> {
+  const data = await invokeAiFunction<{ analysis: CropAnalysis }>('crop-diagnose', { reportId, language, mode: 'translate' });
   return data.analysis;
 }
 
-/** Calls one of the AI edge functions as the signed-in user. Throws with a farmer-readable message on failure. */
-export async function invokeAiFunction<T>(name: string, body: Record<string, unknown>): Promise<T> {
-  const { data, error } = await supabase.functions.invoke(name, { body });
+/** Rejects with `message` when `work` has not finished after `ms`. */
+export function withTimeLimit<T>(work: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([work, limit]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * Calls one of the AI edge functions as the signed-in user. Throws with a farmer-readable message on failure.
+ * React Native sets no network time limit on Android, so without `timeoutMs` a stalled connection waits forever.
+ * The default is long because a photo check may wait out a busy AI service and then translate the answer.
+ */
+export async function invokeAiFunction<T>(
+  name: string,
+  body: Record<string, unknown> | ArrayBuffer | null,
+  options: { method?: 'GET' | 'POST'; headers?: Record<string, string>; timeoutMs?: number } = {},
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? 120_000;
+  const { data, error } = await withTimeLimit(
+    supabase.functions.invoke(name, {
+      method: options.method ?? 'POST',
+      headers: options.headers,
+      timeout: timeoutMs + 500, // cancels the request itself, just after the message below is shown
+      ...(body === null ? {} : { body }),
+    }),
+    timeoutMs,
+    'The AI service took too long to answer. Check your internet connection and try again.',
+  );
   if (!error) return data as T;
 
   const response: Response | undefined = (error as any).context;
@@ -189,14 +237,47 @@ export async function escalateCropReport(reportId: string, note: string): Promis
   return data as CropReport;
 }
 
-export async function listCropReports(): Promise<CropReport[]> {
+export async function listCropReports(limit = 20): Promise<CropReport[]> {
   const { data, error } = await supabase
     .from('crop_reports')
     .select('*')
     .order('created_at', { ascending: false })
-    .limit(20);
+    .limit(limit);
   if (error) throw toError(error);
   return (data ?? []) as CropReport[];
+}
+
+async function countReports(status?: CropReportStatus, aiAssessment?: AiAssessment | 'any'): Promise<number> {
+  let query = supabase.from('crop_reports').select('id', { count: 'exact', head: true });
+  if (status) query = query.eq('status', status);
+  if (aiAssessment === 'any') query = query.not('expert_ai_assessment', 'is', null);
+  else if (aiAssessment) query = query.eq('expert_ai_assessment', aiAssessment);
+  const { count, error } = await query;
+  if (error) throw toError(error);
+  return count ?? 0;
+}
+
+export interface CropReportCounts {
+  total: number;
+  awaitingExpert: number;
+  needsInfo: number;
+  verified: number;
+}
+
+/** How many of the farm's maize reports there are, and how far they have come. */
+export async function countCropReports(): Promise<CropReportCounts> {
+  const [total, awaitingExpert, needsInfo, verified] = await Promise.all([
+    countReports(), countReports('awaiting_expert'), countReports('needs_info'), countReports('verified'),
+  ]);
+  return { total, awaitingExpert, needsInfo, verified };
+}
+
+/** One line that says what a report is about: the officer's diagnosis, else the first AI suggestion. */
+export function reportHeadline(r: CropReport): string {
+  if (r.expert_diagnosis) return r.expert_diagnosis;
+  const top = r.ai_result?.possibleCauses?.[0];
+  if (!top) return 'Not checked yet';
+  return top.type === 'unclear' ? 'Unclear - needs an expert' : `Possibly ${top.name}`;
 }
 
 /** Photos are private: fetch short-lived links for display. */
@@ -214,6 +295,23 @@ export async function loadExpertCases(status: 'awaiting_expert' | 'needs_info' |
   const { data, error } = await supabase.rpc('expert_case_queue', { p_status: status });
   if (error) throw toError(error);
   return (data ?? []) as ExpertCase[];
+}
+
+export interface ExpertCaseCounts {
+  toReview: number;
+  waitingForFarmer: number;
+  verified: number;
+  /** Cases where an officer rated the AI suggestion, and how many of those they rated as right. */
+  aiRated: number;
+  aiRight: number;
+}
+
+export async function countExpertCases(): Promise<ExpertCaseCounts> {
+  const [toReview, waitingForFarmer, verified, aiRated, aiRight] = await Promise.all([
+    countReports('awaiting_expert'), countReports('needs_info'), countReports('verified'),
+    countReports(undefined, 'any'), countReports(undefined, 'agrees'),
+  ]);
+  return { toReview, waitingForFarmer, verified, aiRated, aiRight };
 }
 
 export async function reviewCropReport(input: {

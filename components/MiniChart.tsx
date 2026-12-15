@@ -1,5 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet } from 'react-native';
+import EmptyState from './EmptyState';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
 
 interface MiniChartProps {
@@ -13,6 +14,15 @@ export default function MiniChart({ title, data, type = 'bar', height = 200 }: M
   const maxVal = Math.max(...data.map(d => d.value), 1);
   const total = data.reduce((s, d) => s + d.value, 0);
   const chartColors = [colors.chart1, colors.chart2, colors.chart3, colors.chart4, colors.chart5, colors.chart6];
+
+  if (total === 0) {
+    return (
+      <View style={styles.card}>
+        <Text style={styles.title}>{title}</Text>
+        <EmptyState icon="bar-chart-outline" text="Nothing recorded yet" />
+      </View>
+    );
+  }
 
   if (type === 'horizontal') {
     return (

@@ -11,6 +11,7 @@ import PaginationControls from '../components/PaginationControls';
 import { colors, borderRadius, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
 import { useAppStore } from '../lib/store';
+import { watchTable } from '../lib/live';
 
 const PAGE_SIZE = 50;
 
@@ -42,14 +43,7 @@ export default function LivestockPage() {
   useEffect(() => {
     loadData();
 
-    const channel = supabase
-      .channel(`livestock-changes-${state.currentFarm?.id}`)
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'livestock', filter: `farm_id=eq.${state.currentFarm?.id}` }, () => loadData())
-      .subscribe();
-
-    return () => {
-      void supabase.removeChannel(channel);
-    };
+    return watchTable('livestock', `farm_id=eq.${state.currentFarm?.id}`, () => loadData());
   }, [page, state.currentFarm?.id]);
 
   const onRefresh = async () => { setRefreshing(true); await loadData(); setRefreshing(false); };

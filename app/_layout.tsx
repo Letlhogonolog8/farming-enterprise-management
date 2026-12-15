@@ -8,6 +8,7 @@ import { supabase } from '../lib/supabase';
 import { appStore, hydrateAppStore, persistAppState, useAppStore } from '../lib/store';
 import { colors, darkColors } from '../lib/theme';
 import { registerForPushNotifications, addNotificationListener, addNotificationResponseListener } from '../lib/notifications';
+import { refreshOpenAlerts } from '../lib/alerts';
 import { canAccessRoute, homeRouteForRole, normalizeRole } from '../lib/permissions';
 
 const queryClient = new QueryClient();
@@ -101,8 +102,8 @@ export default function RootLayout() {
     });
 
     // Handle foreground notifications
-    const removeFgListener = addNotificationListener((notification) => {
-      appStore.setState({ notifications: appStore.getState().notifications + 1 });
+    const removeFgListener = addNotificationListener(() => {
+      void refreshOpenAlerts(queryClient);
     });
 
     // Handle notification taps

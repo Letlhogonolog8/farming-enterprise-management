@@ -35,6 +35,46 @@ export interface LivestockAnalysis {
   vetRecommended: boolean;
   /** Could be a controlled disease that must be reported to the state veterinarian. */
   reportToStateVet: boolean;
+  /** Farmer-facing text in the farmer's language. The condition name stays in English. */
+  translation?: LivestockTranslation;
+}
+
+export interface LivestockTranslation {
+  language: string;
+  by: 'google' | 'ai';
+  description: string;
+  causes: string[];
+  firstSteps: string[];
+  prevention: string[];
+  urgency: string;
+}
+
+/** The farmer-facing English text as a flat id -> text map, for translation. */
+export function livestockToFields(a: LivestockAnalysis): Record<string, string> {
+  const fields: Record<string, string> = { description: a.description, urgency: a.urgency };
+  for (const list of ['causes', 'firstSteps', 'prevention'] as const) {
+    a[list].forEach((item, i) => (fields[`${list}${i}`] = item));
+  }
+  for (const key of Object.keys(fields)) if (!fields[key]) delete fields[key];
+  return fields;
+}
+
+export function fieldsToLivestockTranslation(
+  a: LivestockAnalysis,
+  t: Record<string, string>,
+  language: string,
+  by: LivestockTranslation['by'],
+): LivestockTranslation {
+  const get = (key: string, english: string) => t[key] ?? english;
+  return {
+    language,
+    by,
+    description: get('description', a.description),
+    urgency: get('urgency', a.urgency),
+    causes: a.causes.map((c, i) => get(`causes${i}`, c)),
+    firstSteps: a.firstSteps.map((c, i) => get(`firstSteps${i}`, c)),
+    prevention: a.prevention.map((c, i) => get(`prevention${i}`, c)),
+  };
 }
 
 export function buildSystemPrompt(): string {

@@ -10,7 +10,7 @@
 
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-language',
 };
 
 export function json(body: unknown, status = 200): Response {
@@ -137,6 +137,13 @@ export async function callModel(provider: Provider, request: Record<string, unkn
   await first.body?.cancel();
   await new Promise((resolve) => setTimeout(resolve, wait * 1000));
   return send();
+}
+
+/** Request fields that raise the provider's output-token limit to at least `n` (the field name differs per provider). */
+export function withMaxOutput(provider: Provider, n: number): Record<string, number> {
+  const options = provider.options as Record<string, unknown>;
+  const key = 'max_completion_tokens' in options ? 'max_completion_tokens' : 'max_tokens';
+  return { [key]: Math.max(n, Number(options[key]) || 0) };
 }
 
 /** Models sometimes wrap JSON in ``` fences or add a sentence around it. */

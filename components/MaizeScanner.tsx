@@ -1,25 +1,36 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, TextInput, ActivityIndicator, Image } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Ionicons } from '@expo/vector-icons';
 import { Alert } from '../lib/alert';
-import StatusBadge from './StatusBadge';
-import CropPhotos from './CropPhotos';
+import Button from './Button';
+import Card from './Card';
 import CropAnalysisCard from './CropAnalysisCard';
-import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
+import CropPhotos from './CropPhotos';
+import CropReportRow from './CropReportRow';
+import EmptyState from './EmptyState';
+import FilterChips from './FilterChips';
+import KPICard from './KPICard';
+import StatusBadge from './StatusBadge';
+import VoiceInput from './VoiceInput';
+import { colors, borderRadius, spacing, fontSize } from '../lib/theme';
 import {
   MAIZE_STAGES,
   MAX_PHOTOS,
   analyseCropReport,
+  countCropReports,
   createCropReport,
   escalateCropReport,
   listCropReports,
   preparePhoto,
   stageLabel,
   timeAgo,
+  translateCropReport,
   type CropReport,
+  type CropReportCounts,
   type MaizeStage,
 } from '../lib/agrivoice';
+import type { LanguageCode, LanguageSupport } from '../lib/language';
 
 type Busy = null | 'photo' | 'uploading' | 'analysing' | 'sending';
 
@@ -27,18 +38,40 @@ type Busy = null | 'photo' | 'uploading' | 'analysing' | 'sending';
  * AgriVoice farmer flow (Phase 1, maize): photos -> AI possible causes -> optional escalation
  * to an extension officer -> expert response.
  */
-export default function MaizeScanner({ onShowReport }: { onShowReport?: () => void }) {
+export default function MaizeScanner({
+  toolbar,
+  openReportId,
+  onShowReport,
+  language,
+  support,
+}: {
+  /** Page controls shown between the figures and the cards, where other pages have their filters. */
+  toolbar: React.ReactNode;
+  /** Report to open when the page was reached from a link to it. */
+  openReportId?: string;
+  /** Called with the position of the open report inside this component. */
+  onShowReport?: (y: number) => void;
+  /** The farmer's language for answers and voice typing. */
+  language: LanguageCode;
+  support: LanguageSupport[] | null;
+}) {
   const [photoUris, setPhotoUris] = useState<string[]>([]);
   const [stage, setStage] = useState<MaizeStage | null>(null);
   const [description, setDescription] = useState('');
   const [busy, setBusy] = useState<Busy>(null);
   const [active, setActive] = useState<CropReport | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [languageNotice, setLanguageNotice] = useState<string | null>(null);
+  const [translating, setTranslating] = useState(false);
   const [note, setNote] = useState('');
   const [reports, setReports] = useState<CropReport[]>([]);
+  const [counts, setCounts] = useState<CropReportCounts | null>(null);
   const [listError, setListError] = useState<string | null>(null);
+  const reportY = useRef(0);
+  const linkedId = useRef<string | null>(null);
 
   const loadReports = useCallback(async () => {
+    countCropReports().then(setCounts, () => setCounts(null));
     try {
       setReports(await listCropReports());
       setListError(null);
@@ -48,6 +81,22 @@ export default function MaizeScanner({ onShowReport }: { onShowReport?: () => vo
   }, []);
 
   useEffect(() => { loadReports(); }, [loadReports]);
+
+  const openReport = useCallback((report: CropReport) => {
+    setActive(report);
+    setAiError(null);
+    setLanguageNotice(null);
+    setNote('');
+    onShowReport?.(reportY.current);
+  }, [onShowReport]);
+
+  useEffect(() => {
+    if (!openReportId || linkedId.current === openReportId) return;
+    const linked = reports.find((r) => r.id === openReportId);
+    if (!linked) return;
+    linkedId.current = openReportId; // once, so closing the report keeps it closed
+    openReport(linked);
+  }, [openReportId, reports, openReport]);
 
   const addPhotos = async (source: 'camera' | 'library') => {
     const remaining = MAX_PHOTOS - photoUris.length;
@@ -89,9 +138,11 @@ export default function MaizeScanner({ onShowReport }: { onShowReport?: () => vo
   const runAnalysis = async (report: CropReport) => {
     setBusy('analysing');
     setAiError(null);
+    setLanguageNotice(null);
     try {
-      const analysis = await analyseCropReport(report.id);
+      const { analysis, notice } = await analyseCropReport(report.id, language);
       setActive({ ...report, status: 'ai_analysed', ai_result: analysis });
+      setLanguageNotice(notice);
     } catch (e: any) {
       setAiError(e.message);
     } finally {
@@ -118,9 +169,7 @@ export default function MaizeScanner({ onShowReport }: { onShowReport?: () => vo
     setPhotoUris([]);
     setDescription('');
     setStage(null);
-    setNote('');
-    setActive(report);
-    onShowReport?.();
+    openReport(report);
     await runAnalysis(report);
   };
 
@@ -144,106 +193,141 @@ export default function MaizeScanner({ onShowReport }: { onShowReport?: () => vo
     }
   };
 
-  const openReport = (report: CropReport) => {
-    setActive(report);
-    setAiError(null);
-    setNote('');
-    onShowReport?.();
+  const translate = async () => {
+    if (!active) return;
+    setTranslating(true);
+    try {
+      const analysis = await translateCropReport(active.id, language);
+      setActive((current) => (current?.id === active.id ? { ...current, ai_result: analysis } : current));
+      setLanguageNotice(null);
+      loadReports();
+    } catch (e: any) {
+      Alert.alert('Could not translate', e.message);
+    } finally {
+      setTranslating(false);
+    }
   };
+
+  const appendSpoken = (setter: (update: (current: string) => string) => void) => (text: string) =>
+    setter((current) => (current.trim() ? `${current.trim()} ${text}` : text));
 
   const canEscalate = active && ['submitted', 'ai_analysed', 'needs_info'].includes(active.status) && busy !== 'analysing';
   const isReply = active?.status === 'needs_info';
 
   return (
     <View>
-      {/* Current report */}
-      {active && (
-        <View style={styles.card}>
-          <View style={styles.rowBetween}>
-            <View style={{ flex: 1 }}>
-              <Text style={styles.title}>Your maize report</Text>
-              <Text style={styles.meta}>{stageLabel(active.growth_stage)} · {timeAgo(active.created_at)}</Text>
-            </View>
-            <StatusBadge status={active.status} size="md" />
-            <TouchableOpacity onPress={() => setActive(null)} accessibilityLabel="Close report" style={styles.closeBtn}>
-              <Ionicons name="close" size={20} color={colors.textTertiary} />
-            </TouchableOpacity>
-          </View>
+      <View style={styles.kpiRow}>
+        <KPICard title="Maize Checks" value={counts?.total ?? '–'} icon="scan-outline" iconColor="#059669" iconBg="#ecfdf5" />
+        <KPICard title="With an Officer" value={counts?.awaitingExpert ?? '–'} icon="time-outline" iconColor="#f59e0b" iconBg="#fffbeb" />
+      </View>
+      <View style={styles.kpiRow}>
+        <KPICard title="Needs Your Reply" value={counts?.needsInfo ?? '–'} icon="chatbubble-ellipses-outline" iconColor="#ef4444" iconBg="#fef2f2" />
+        <KPICard title="Expert Verified" value={counts?.verified ?? '–'} icon="checkmark-circle-outline" iconColor="#3b82f6" iconBg="#eff6ff" />
+      </View>
 
-          <View style={styles.section}><CropPhotos paths={active.photo_paths} /></View>
-          {!!active.description && <Text style={styles.quote}>“{active.description}”</Text>}
+      {toolbar}
 
-          <View style={styles.section}>
-            {busy === 'analysing' ? (
-              <View style={styles.infoRow}>
-                <ActivityIndicator color={colors.primary} />
-                <Text style={styles.body}>Checking your photos. This can take up to a minute…</Text>
-              </View>
-            ) : active.ai_result ? (
-              <CropAnalysisCard analysis={active.ai_result} />
-            ) : active.status === 'submitted' ? (
-              <View style={[styles.notice, styles.noticeError]}>
-                <Text style={styles.noticeTitle}>No AI suggestions yet</Text>
-                <Text style={styles.body}>{aiError ?? 'The AI check did not finish for this report.'}</Text>
-                <TouchableOpacity style={styles.linkBtn} onPress={() => runAnalysis(active)} disabled={!!busy}>
-                  <Ionicons name="refresh" size={16} color={colors.primary} />
-                  <Text style={styles.linkBtnText}>Try the AI check again</Text>
+      {/* Current report. The wrapper is always there so its position is known before a report opens. */}
+      <View onLayout={(e) => { reportY.current = e.nativeEvent.layout.y; }}>
+        {active && (
+          <Card
+            title="Your Maize Report"
+            subtitle={`${stageLabel(active.growth_stage)} · ${timeAgo(active.created_at)}`}
+            right={
+              <>
+                <View><StatusBadge status={active.status} size="md" /></View>
+                <TouchableOpacity onPress={() => setActive(null)} accessibilityLabel="Close report" style={styles.closeBtn}>
+                  <Ionicons name="close" size={22} color={colors.textSecondary} />
                 </TouchableOpacity>
-              </View>
-            ) : null}
-          </View>
+              </>
+            }
+          >
+            <CropPhotos paths={active.photo_paths} />
+            {!!active.description && <Text style={styles.quote}>“{active.description}”</Text>}
 
-          <ExpertStatus report={active} />
-
-          {canEscalate && (
-            <View style={[styles.notice, active.ai_result?.recommendExpert && !isReply ? styles.noticeWarn : styles.noticePlain]}>
-              <Text style={styles.noticeTitle}>{isReply ? 'Reply to the extension officer' : 'Ask an extension officer'}</Text>
-              {!isReply && (
-                <Text style={styles.body}>
-                  {active.ai_result?.recommendExpert
-                    ? `We recommend an expert looks at this.${active.ai_result.expertReason ? ` ${active.ai_result.expertReason}` : ''}`
-                    : 'Not sure about the AI suggestions? An extension officer can look at your report and confirm the problem.'}
-                </Text>
-              )}
-              <TextInput
-                style={[styles.input, styles.noteInput]}
-                placeholder={isReply ? 'Answer their question…' : 'Anything else they should know? (optional)'}
-                placeholderTextColor={colors.textTertiary}
-                value={note}
-                onChangeText={setNote}
-                multiline
-                maxLength={1000}
-                textAlignVertical="top"
-              />
-              <Text style={styles.consent}>
-                The extension officer will see your photos and description, your farm name and location, and your name
-                and phone number.
-              </Text>
-              <TouchableOpacity style={[styles.primaryBtn, !!busy && styles.btnDisabled]} onPress={escalate} disabled={!!busy}>
-                {busy === 'sending'
-                  ? <ActivityIndicator color="#fff" size="small" />
-                  : <Ionicons name="send" size={18} color="#fff" />}
-                <Text style={styles.primaryBtnText}>{isReply ? 'Send reply' : 'Send to extension officer'}</Text>
-              </TouchableOpacity>
+            <View style={styles.section}>
+              {busy === 'analysing' ? (
+                <View style={styles.infoRow}>
+                  <ActivityIndicator color={colors.primary} />
+                  <Text style={styles.body}>Checking your photos. This can take up to a minute…</Text>
+                </View>
+              ) : active.ai_result ? (
+                <>
+                  {!!languageNotice && (
+                    <View style={[styles.notice, styles.noticePlain, styles.languageNotice]}>
+                      <Text style={styles.body}>{languageNotice}</Text>
+                    </View>
+                  )}
+                  <CropAnalysisCard
+                    analysis={active.ai_result}
+                    language={language}
+                    onTranslate={translate}
+                    translating={translating}
+                  />
+                </>
+              ) : active.status === 'submitted' ? (
+                <View style={[styles.notice, styles.noticeError]}>
+                  <Text style={styles.noticeTitle}>No AI suggestions yet</Text>
+                  <Text style={styles.body}>{aiError ?? 'The AI check did not finish for this report.'}</Text>
+                  <Button
+                    label="Try the AI Check Again"
+                    icon="refresh"
+                    onPress={() => runAnalysis(active)}
+                    disabled={!!busy}
+                    style={styles.spaced}
+                  />
+                </View>
+              ) : null}
             </View>
-          )}
-        </View>
-      )}
+
+            <ExpertStatus report={active} />
+
+            {canEscalate && (
+              <View style={[styles.notice, active.ai_result?.recommendExpert && !isReply ? styles.noticeWarn : styles.noticePlain]}>
+                <Text style={styles.noticeTitle}>{isReply ? 'Reply to the extension officer' : 'Ask an extension officer'}</Text>
+                {!isReply && (
+                  <Text style={styles.body}>
+                    {active.ai_result?.recommendExpert
+                      ? `We recommend an expert looks at this.${active.ai_result.expertReason ? ` ${active.ai_result.expertReason}` : ''}`
+                      : 'Not sure about the AI suggestions? An extension officer can look at your report and confirm the problem.'}
+                  </Text>
+                )}
+                <TextInput
+                  style={[styles.input, styles.noteInput]}
+                  placeholder={isReply ? 'Answer their question…' : 'Anything else they should know? (optional)'}
+                  placeholderTextColor={colors.textTertiary}
+                  value={note}
+                  onChangeText={setNote}
+                  multiline
+                  maxLength={1000}
+                  textAlignVertical="top"
+                />
+                <VoiceInput language={language} support={support} onText={appendSpoken(setNote)} disabled={!!busy} />
+                <Text style={styles.consent}>
+                  The extension officer will see your photos and description, your farm name and location, and your name
+                  and phone number.
+                </Text>
+                <Button
+                  label={isReply ? 'Send Reply' : 'Send to Extension Officer'}
+                  icon="send"
+                  onPress={escalate}
+                  loading={busy === 'sending'}
+                  disabled={!!busy}
+                  style={styles.spaced}
+                />
+              </View>
+            )}
+          </Card>
+        )}
+      </View>
 
       {/* New check */}
-      <View style={styles.card}>
-        <View style={styles.header}>
-          <View style={styles.headerIcon}><Ionicons name="leaf" size={22} color="#fff" /></View>
-          <View style={{ flex: 1 }}>
-            <Text style={styles.title}>Maize crop check</Text>
-            <Text style={styles.meta}>
-              Photograph the problem. AI suggests possible causes, and an extension officer can confirm them.
-            </Text>
-          </View>
-        </View>
-
-        <Text style={styles.fieldLabel}>
-          Photos * <Text style={styles.fieldHint}>({photoUris.length}/{MAX_PHOTOS})</Text>
+      <Card
+        title="New Maize Check"
+        subtitle="AI suggests possible causes from your photos. An extension officer can confirm them."
+      >
+        <Text style={[styles.fieldLabel, styles.firstLabel]}>
+          Photos<Text style={styles.required}> *</Text> <Text style={styles.fieldHint}>({photoUris.length}/{MAX_PHOTOS})</Text>
         </Text>
         <Text style={styles.tip}>Get close to the damaged leaves, in daylight. Add one photo of the whole plant.</Text>
         {(photoUris.length > 0 || busy === 'photo') && (
@@ -267,35 +351,15 @@ export default function MaizeScanner({ onShowReport }: { onShowReport?: () => vo
         )}
         {photoUris.length < MAX_PHOTOS && (
           <View style={styles.photoButtons}>
-            <TouchableOpacity style={styles.outlineBtn} onPress={() => addPhotos('camera')} disabled={!!busy}>
-              <Ionicons name="camera-outline" size={18} color={colors.primary} />
-              <Text style={styles.outlineBtnText}>Take photo</Text>
-            </TouchableOpacity>
-            <TouchableOpacity style={styles.outlineBtn} onPress={() => addPhotos('library')} disabled={!!busy}>
-              <Ionicons name="images-outline" size={18} color={colors.primary} />
-              <Text style={styles.outlineBtnText}>Choose photo</Text>
-            </TouchableOpacity>
+            <Button variant="tint" label="Take Photo" icon="camera-outline" onPress={() => addPhotos('camera')} disabled={!!busy} style={styles.photoButton} />
+            <Button variant="tint" label="Choose Photo" icon="images-outline" onPress={() => addPhotos('library')} disabled={!!busy} style={styles.photoButton} />
           </View>
         )}
 
-        <Text style={styles.fieldLabel}>Growth stage</Text>
-        <View style={styles.chips}>
-          {MAIZE_STAGES.map((s) => {
-            const selected = stage === s.key;
-            return (
-              <TouchableOpacity
-                key={s.key}
-                style={[styles.chip, selected && styles.chipActive]}
-                onPress={() => setStage(selected ? null : s.key)}
-              >
-                <Text style={[styles.chipText, selected && styles.chipTextActive]}>{s.label}</Text>
-                <Text style={[styles.chipHint, selected && styles.chipTextActive]}>{s.hint}</Text>
-              </TouchableOpacity>
-            );
-          })}
-        </View>
+        <Text style={styles.fieldLabel}>Growth Stage</Text>
+        <FilterChips options={MAIZE_STAGES} value={stage} onChange={(key) => setStage(stage === key ? null : key)} />
 
-        <Text style={styles.fieldLabel}>What do you see? <Text style={styles.fieldHint}>(optional)</Text></Text>
+        <Text style={styles.fieldLabel}>What do you see?</Text>
         <TextInput
           style={[styles.input, styles.textArea]}
           placeholder="e.g. Holes in the leaves and sawdust-like droppings in the funnel"
@@ -306,59 +370,40 @@ export default function MaizeScanner({ onShowReport }: { onShowReport?: () => vo
           maxLength={2000}
           textAlignVertical="top"
         />
+        <VoiceInput language={language} support={support} onText={appendSpoken(setDescription)} disabled={!!busy} />
 
-        <TouchableOpacity
-          style={[styles.primaryBtn, styles.submitBtn, (!!busy || photoUris.length === 0) && styles.btnDisabled]}
+        <Button
+          label={busy === 'uploading' ? 'Sending photos…' : busy === 'analysing' ? 'Checking your maize…' : 'Check My Maize'}
+          icon="scan"
           onPress={submit}
+          loading={busy === 'uploading' || busy === 'analysing'}
           disabled={!!busy}
-        >
-          {busy === 'uploading' || busy === 'analysing'
-            ? <ActivityIndicator color="#fff" size="small" />
-            : <Ionicons name="search" size={20} color="#fff" />}
-          <Text style={styles.primaryBtnText}>
-            {busy === 'uploading' ? 'Sending photos…' : busy === 'analysing' ? 'Checking your maize…' : 'Check my maize'}
-          </Text>
-        </TouchableOpacity>
-      </View>
+          style={styles.submitBtn}
+        />
+      </Card>
 
       {/* History */}
-      <View style={styles.card}>
-        <View style={styles.rowBetween}>
-          <Text style={styles.title}>My maize reports</Text>
-          <TouchableOpacity onPress={loadReports} accessibilityLabel="Refresh reports">
-            <Ionicons name="refresh" size={20} color={colors.textSecondary} />
-          </TouchableOpacity>
-        </View>
+      <Card
+        title={`My Maize Reports (${counts?.total ?? reports.length})`}
+        action={{ label: 'Refresh', icon: 'refresh', onPress: loadReports }}
+      >
         {listError ? (
-          <Text style={[styles.meta, styles.section]}>{listError}</Text>
+          <EmptyState icon="alert-circle-outline" color={colors.error} text={listError} />
         ) : reports.length === 0 ? (
-          <Text style={[styles.meta, styles.section]}>No reports yet. Your checks will appear here.</Text>
+          <EmptyState text="No reports yet. Your checks will appear here." />
         ) : (
-          reports.map((r) => (
-            <TouchableOpacity
-              key={r.id}
-              style={[styles.reportRow, active?.id === r.id && styles.reportRowActive]}
-              onPress={() => openReport(r)}
-            >
-              <View style={{ flex: 1 }}>
-                <Text style={styles.reportTitle} numberOfLines={1}>{reportHeadline(r)}</Text>
-                <Text style={styles.meta}>{stageLabel(r.growth_stage)} · {timeAgo(r.created_at)}</Text>
-              </View>
-              <StatusBadge status={r.status} />
-              <Ionicons name="chevron-forward" size={16} color={colors.textTertiary} />
-            </TouchableOpacity>
-          ))
+          <>
+            {reports.map((r) => (
+              <CropReportRow key={r.id} report={r} selected={active?.id === r.id} onPress={() => openReport(r)} />
+            ))}
+            {!!counts && counts.total > reports.length && (
+              <Text style={styles.listNote}>Showing your latest {reports.length} reports.</Text>
+            )}
+          </>
         )}
-      </View>
+      </Card>
     </View>
   );
-}
-
-function reportHeadline(r: CropReport): string {
-  if (r.expert_diagnosis) return r.expert_diagnosis;
-  const top = r.ai_result?.possibleCauses?.[0];
-  if (!top) return 'Not checked yet';
-  return top.type === 'unclear' ? 'Unclear - needs an expert' : `Possibly ${top.name}`;
 }
 
 function ExpertStatus({ report }: { report: CropReport }) {
@@ -397,55 +442,28 @@ function ExpertStatus({ report }: { report: CropReport }) {
 }
 
 const styles = StyleSheet.create({
-  card: {
-    backgroundColor: colors.surface, borderRadius: borderRadius.lg, padding: spacing.xl, marginBottom: spacing.lg,
-    ...shadows.md, borderWidth: 1, borderColor: colors.borderLight,
-  },
-  header: { flexDirection: 'row', alignItems: 'center', gap: spacing.md },
-  headerIcon: {
-    width: 44, height: 44, borderRadius: borderRadius.lg, backgroundColor: colors.primary,
-    alignItems: 'center', justifyContent: 'center',
-  },
-  title: { fontSize: fontSize.lg, fontWeight: '700', color: colors.text },
-  meta: { fontSize: fontSize.sm, color: colors.textTertiary, marginTop: 2 },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
+  kpiRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md },
   closeBtn: { padding: 4 },
   section: { marginTop: spacing.md },
-  fieldLabel: { fontSize: fontSize.sm, fontWeight: '600', color: colors.text, marginTop: spacing.lg, marginBottom: spacing.xs },
+  spaced: { marginTop: spacing.md },
+  fieldLabel: { fontSize: fontSize.sm, fontWeight: '600', color: colors.text, marginTop: spacing.lg, marginBottom: spacing.sm },
+  firstLabel: { marginTop: 0, marginBottom: spacing.xs },
   fieldHint: { fontWeight: '400', color: colors.textTertiary },
-  tip: { fontSize: fontSize.sm, color: colors.textSecondary, marginBottom: spacing.sm },
-  photoRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.sm, flexWrap: 'wrap' },
+  required: { color: colors.error },
+  tip: { fontSize: fontSize.sm, color: colors.textSecondary, marginBottom: spacing.md },
+  photoRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md, flexWrap: 'wrap' },
   thumb: { width: 88, height: 88, borderRadius: borderRadius.md, backgroundColor: colors.borderLight },
   thumbLoading: { alignItems: 'center', justifyContent: 'center' },
   removePhoto: { position: 'absolute', top: -8, right: -8, backgroundColor: colors.surface, borderRadius: 11 },
-  photoButtons: { flexDirection: 'row', gap: spacing.sm },
-  outlineBtn: {
-    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm,
-    borderWidth: 1, borderColor: colors.primary, borderRadius: borderRadius.md, paddingVertical: spacing.md,
-  },
-  outlineBtnText: { fontSize: fontSize.md, fontWeight: '600', color: colors.primary },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  chip: {
-    paddingHorizontal: spacing.md, paddingVertical: spacing.sm, borderRadius: borderRadius.md,
-    borderWidth: 1, borderColor: colors.border, backgroundColor: colors.bg,
-  },
-  chipActive: { backgroundColor: colors.primary, borderColor: colors.primary },
-  chipText: { fontSize: fontSize.sm, fontWeight: '600', color: colors.text },
-  chipHint: { fontSize: fontSize.xs, color: colors.textTertiary },
-  chipTextActive: { color: '#fff' },
+  photoButtons: { flexDirection: 'row', gap: spacing.md },
+  photoButton: { flex: 1, paddingHorizontal: spacing.sm },
   input: {
     borderWidth: 1, borderColor: colors.border, borderRadius: borderRadius.md, padding: spacing.md,
     fontSize: fontSize.md, color: colors.text, backgroundColor: colors.bg,
   },
-  textArea: { height: 90 },
+  textArea: { height: 100 },
   noteInput: { height: 70, marginTop: spacing.sm, backgroundColor: colors.surface },
-  primaryBtn: {
-    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: spacing.sm,
-    backgroundColor: colors.primary, borderRadius: borderRadius.md, paddingVertical: spacing.md, marginTop: spacing.md,
-  },
-  submitBtn: { paddingVertical: spacing.lg, marginTop: spacing.xl },
-  primaryBtnText: { fontSize: fontSize.lg, fontWeight: '700', color: '#fff' },
-  btnDisabled: { opacity: 0.6 },
+  submitBtn: { marginTop: spacing.lg },
   quote: { fontSize: fontSize.sm, color: colors.textSecondary, fontStyle: 'italic', marginTop: spacing.sm, lineHeight: 19 },
   body: { fontSize: fontSize.sm, color: colors.textSecondary, lineHeight: 19, flexShrink: 1 },
   infoRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
@@ -455,14 +473,8 @@ const styles = StyleSheet.create({
   noticeError: { backgroundColor: colors.errorBg },
   noticeSuccess: { backgroundColor: colors.successBg },
   noticeTitle: { fontSize: fontSize.md, fontWeight: '700', color: colors.text },
-  diagnosis: { fontSize: fontSize.xl, fontWeight: '800', color: colors.text },
+  languageNotice: { marginTop: 0, marginBottom: spacing.md },
+  diagnosis: { fontSize: fontSize.xl, fontWeight: '700', color: colors.text },
   consent: { fontSize: fontSize.xs, color: colors.textTertiary, marginTop: spacing.sm, lineHeight: 15 },
-  linkBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: spacing.sm },
-  linkBtnText: { fontSize: fontSize.sm, fontWeight: '700', color: colors.primary },
-  reportRow: {
-    flexDirection: 'row', alignItems: 'center', gap: spacing.sm,
-    paddingVertical: spacing.md, borderBottomWidth: 1, borderBottomColor: colors.borderLight,
-  },
-  reportRowActive: { backgroundColor: colors.primaryBg, marginHorizontal: -spacing.sm, paddingHorizontal: spacing.sm, borderRadius: borderRadius.md },
-  reportTitle: { fontSize: fontSize.md, fontWeight: '600', color: colors.text },
+  listNote: { fontSize: fontSize.xs, color: colors.textTertiary, marginTop: spacing.md, textAlign: 'center' },
 });

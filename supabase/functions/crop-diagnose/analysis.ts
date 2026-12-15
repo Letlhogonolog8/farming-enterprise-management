@@ -136,6 +136,54 @@ export interface CropAnalysis {
   urgency: (typeof URGENCIES)[number];
   recommendExpert: boolean;
   expertReason: string;
+  /** Farmer-facing text in the farmer's language, written by the AI from the English above. */
+  translation?: CropTranslation;
+}
+
+export interface CropTranslation {
+  language: string;
+  /** Who translated it: Google Translate or the AI model. Shown to the farmer. */
+  by: 'google' | 'ai';
+  summary: string;
+  possibleCauses: Array<{ whyItFits: string; howToConfirm: string }>;
+  followUpQuestions: string[];
+  nextSteps: string[];
+  expertReason: string;
+}
+
+/** The farmer-facing English text as a flat id -> text map, for translation. Cause names stay in English. */
+export function analysisToFields(a: CropAnalysis): Record<string, string> {
+  const fields: Record<string, string> = { summary: a.summary, expertReason: a.expertReason };
+  a.possibleCauses.forEach((c, i) => {
+    fields[`cause${i}.whyItFits`] = c.whyItFits;
+    fields[`cause${i}.howToConfirm`] = c.howToConfirm;
+  });
+  a.followUpQuestions.forEach((q, i) => (fields[`question${i}`] = q));
+  a.nextSteps.forEach((step, i) => (fields[`step${i}`] = step));
+  for (const key of Object.keys(fields)) if (!fields[key]) delete fields[key];
+  return fields;
+}
+
+/** Rebuilds the translated text in the analysis's shape; anything missing stays English. */
+export function fieldsToTranslation(
+  a: CropAnalysis,
+  t: Record<string, string>,
+  language: string,
+  by: CropTranslation['by'],
+): CropTranslation {
+  const get = (key: string, english: string) => t[key] ?? english;
+  return {
+    language,
+    by,
+    summary: get('summary', a.summary),
+    expertReason: get('expertReason', a.expertReason),
+    possibleCauses: a.possibleCauses.map((c, i) => ({
+      whyItFits: get(`cause${i}.whyItFits`, c.whyItFits),
+      howToConfirm: get(`cause${i}.howToConfirm`, c.howToConfirm),
+    })),
+    followUpQuestions: a.followUpQuestions.map((q, i) => get(`question${i}`, q)),
+    nextSteps: a.nextSteps.map((step, i) => get(`step${i}`, step)),
+  };
 }
 
 export function buildSystemPrompt(): string {

@@ -1,288 +1,255 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, TouchableOpacity, RefreshControl } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { useRouter } from 'expo-router';
-import AppLayout from '../components/AppLayout';
-import KPICard from '../components/KPICard';
-import MiniChart from '../components/MiniChart';
+import { useFocusEffect, useRouter } from 'expo-router';
 import AlertCard from '../components/AlertCard';
+import AppLayout from '../components/AppLayout';
+import Card from '../components/Card';
+import CropReportRow from '../components/CropReportRow';
+import EmptyState from '../components/EmptyState';
+import KPICard from '../components/KPICard';
+import LanguagePicker from '../components/LanguagePicker';
+import MiniChart from '../components/MiniChart';
 import StatusBadge from '../components/StatusBadge';
-import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
-import { supabase } from '../lib/supabase';
+import { colors, borderRadius, spacing, fontSize } from '../lib/theme';
+import { timeAgo } from '../lib/agrivoice';
+import { loadDashboard, type DashboardData } from '../lib/dashboard';
+import { useLanguage, useLanguageSupport } from '../lib/language';
+import { canAccessRoute } from '../lib/permissions';
 import { useAppStore } from '../lib/store';
+
+const COULD_NOT_LOAD = 'Could not load this. Pull down to try again.';
+
+const rand = (amount: number) =>
+  Math.abs(amount) >= 1000 ? `R${(amount / 1000).toFixed(1)}k` : `R${Math.round(amount)}`;
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+
+function greeting(hour: number) {
+  if (hour < 12) return 'Good morning';
+  return hour < 18 ? 'Good afternoon' : 'Good evening';
+}
+
+const quickActions = [
+  { icon: 'paw-outline', label: 'Livestock', route: '/livestock', color: colors.chart1 },
+  { icon: 'leaf-outline', label: 'Crops', route: '/crops', color: colors.chart2 },
+  { icon: 'receipt-outline', label: 'Sales', route: '/sales', color: colors.chart3 },
+  { icon: 'cube-outline', label: 'Stock Check', route: '/inventory', color: colors.chart4 },
+  { icon: 'wallet-outline', label: 'Finance', route: '/finance', color: colors.chart5 },
+  { icon: 'bar-chart-outline', label: 'Reports', route: '/reports', color: colors.chart6 },
+] as const;
 
 export default function Dashboard() {
   const [state] = useAppStore();
   const router = useRouter();
+  const [data, setData] = useState<DashboardData | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [alerts, setAlerts] = useState<any[]>([]);
-  const [workflows, setWorkflows] = useState<any[]>([]);
-  const [stats, setStats] = useState({
-    livestock: 0, poultry: 0, crops: 0, revenue: 0, expenses: 0, alerts: 0,
-  });
+  const [language, setLanguage] = useLanguage();
+  const support = useLanguageSupport();
+  const farmId = state.currentFarm?.id;
+  const firstName = state.currentUser?.name?.split(' ')[0];
+  const now = new Date();
 
-  const loadData = async () => {
-    try {
-      const [livestockRes, poultryRes, cropsRes, summaryRes, alertsRes, workflowsRes] = await Promise.all([
-        supabase.from('livestock').select('*', { count: 'exact', head: true }).eq('farm_id', state.currentFarm?.id),
-        supabase.from('poultry_flocks').select('current_count').eq('farm_id', state.currentFarm?.id),
-        supabase.from('crops').select('*', { count: 'exact', head: true }).eq('farm_id', state.currentFarm?.id).eq('status', 'active'),
-        supabase.rpc('get_farm_summary', { p_farm_id: state.currentFarm?.id }),
-        supabase.from('alerts').select('*').eq('farm_id', state.currentFarm?.id).eq('is_resolved', false).order('created_at', { ascending: false }).limit(5),
-        supabase.from('workflows').select('*').eq('farm_id', state.currentFarm?.id).order('created_at', { ascending: false }).limit(5),
-      ]);
+  const load = useCallback(async () => {
+    if (farmId) setData(await loadDashboard(farmId));
+  }, [farmId]);
 
-      const totalPoultry = (poultryRes.data || []).reduce((s: number, f: any) => s + (f.current_count || 0), 0);
-      let revenue = Number(summaryRes.data?.revenue || 0);
-      let expenses = Number(summaryRes.data?.expenses || 0);
-
-      if (summaryRes.error) {
-        const { data: fallbackTransactions } = await supabase
-          .from('transactions')
-          .select('amount, transaction_type')
-          .eq('farm_id', state.currentFarm?.id)
-          .limit(500);
-        const transactions = fallbackTransactions || [];
-
-        revenue = transactions
-          .filter((t: any) => t.transaction_type === 'income')
-          .reduce((s: number, t: any) => s + (Number(t.amount) || 0), 0);
-        expenses = transactions
-          .filter((t: any) => t.transaction_type === 'expense')
-          .reduce((s: number, t: any) => s + (Number(t.amount) || 0), 0);
-      }
-
-      setStats({
-        livestock: livestockRes.count || 0,
-        poultry: totalPoultry,
-        crops: cropsRes.count || 0,
-        revenue,
-        expenses,
-        alerts: (alertsRes.data || []).length,
-      });
-      setAlerts(alertsRes.data || []);
-      setWorkflows(workflowsRes.data || []);
-    } catch {
-    }
-  };
-
-  useEffect(() => { loadData(); }, [state.currentFarm?.id]);
+  // Every time the page is shown, so a check made on another page is counted when you come back.
+  useFocusEffect(useCallback(() => { void load(); }, [load]));
 
   const onRefresh = async () => {
     setRefreshing(true);
-    await loadData();
+    await load();
     setRefreshing(false);
   };
 
-  const revenueData = [
-    { label: 'Mon', value: 4200 },
-    { label: 'Tue', value: 3800 },
-    { label: 'Wed', value: 5100 },
-    { label: 'Thu', value: 4600 },
-    { label: 'Fri', value: 6200 },
-    { label: 'Sat', value: 5800 },
-    { label: 'Sun', value: 3200 },
-  ];
+  const openCheck = (mode: 'maize' | 'livestock', report?: string) =>
+    router.push({ pathname: '/ai-scanner', params: { mode, ...(report ? { report } : {}) } } as any);
+  const open = (route: string) => router.push(route as any);
 
-  const expenseBreakdown = [
-    { label: 'Feed', value: 10700, color: colors.chart1 },
-    { label: 'Labor', value: 8400, color: colors.chart2 },
-    { label: 'Vet', value: 1850, color: colors.chart3 },
-    { label: 'Fertilizer', value: 3200, color: colors.chart4 },
-    { label: 'Fuel', value: 2100, color: colors.chart5 },
-  ];
-
-  const enterpriseMix = [
-    { label: 'Cattle', value: 5, color: colors.chart1 },
-    { label: 'Sheep', value: 3, color: colors.chart2 },
-    { label: 'Goats', value: 2, color: colors.chart3 },
-    { label: 'Pigs', value: 2, color: colors.chart4 },
-  ];
+  const reports = data?.reportCounts;
 
   return (
-    <AppLayout title="Dashboard" subtitle="Enterprise Overview">
+    <AppLayout title="Dashboard" subtitle="Your Farm Today">
       <ScrollView
         style={styles.scroll}
         contentContainerStyle={styles.scrollContent}
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={colors.primary} />}
       >
-        {/* Welcome Banner */}
+        {/* Welcome and AgriVoice */}
         <View style={styles.welcomeBanner}>
-          <View style={styles.welcomeContent}>
-            <Text style={styles.welcomeTitle}>Good afternoon, {state.currentUser?.name?.split(' ')[0]}</Text>
-            <Text style={styles.welcomeSubtitle}>
-              {state.currentFarm?.name} | {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
-            </Text>
-          </View>
-          <TouchableOpacity style={styles.quickAction} onPress={() => router.push('/ai-scanner' as any)}>
-            <Ionicons name="scan" size={20} color="#fff" />
-            <Text style={styles.quickActionText}>AI Scan</Text>
-          </TouchableOpacity>
+          <Text style={styles.welcomeTitle}>{greeting(now.getHours())}{firstName ? `, ${firstName}` : ''}</Text>
+          <Text style={styles.welcomeSubtitle}>
+            {state.currentFarm?.name} | {now.toLocaleDateString('en-ZA', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+          </Text>
         </View>
 
-        {/* KPI Grid */}
-        <View style={styles.kpiGrid}>
-          <View style={styles.kpiRow}>
-            <KPICard
-              title="Total Livestock"
-              value={stats.livestock}
-              change="+3"
-              changeType="up"
-              icon="paw-outline"
-              iconColor="#059669"
-              iconBg="#ecfdf5"
-              subtitle="Across all species"
+        <Card title="AgriVoice" subtitle="Show or tell us the problem. AI suggests what it could be, and an expert can confirm.">
+          <View style={styles.checkRow}>
+            <CheckTile
+              icon="scan"
+              title="Check My Maize"
+              text="Take photos of the problem"
+              onPress={() => openCheck('maize')}
             />
-            <KPICard
-              title="Total Poultry"
-              value={stats.poultry.toLocaleString()}
-              change="-2.1%"
-              changeType="down"
-              icon="egg-outline"
-              iconColor="#f59e0b"
-              iconBg="#fffbeb"
-              subtitle="6 active flocks"
+            <CheckTile
+              icon="mic"
+              title="Check an Animal"
+              text="Speak or type what you see"
+              onPress={() => openCheck('livestock')}
             />
           </View>
-          <View style={styles.kpiRow}>
-            <KPICard
-              title="Active Crops"
-              value={stats.crops}
-              change="+1"
-              changeType="up"
-              icon="leaf-outline"
-              iconColor="#3b82f6"
-              iconBg="#eff6ff"
-              subtitle="780 hectares"
-            />
-            <KPICard
-              title="Revenue (MTD)"
-              value={`R${(stats.revenue / 1000).toFixed(1)}k`}
-              change="+12.5%"
-              changeType="up"
-              icon="trending-up-outline"
-              iconColor="#10b981"
-              iconBg="#ecfdf5"
-              subtitle="vs last month"
-            />
-          </View>
-          <View style={styles.kpiRow}>
-            <KPICard
-              title="Expenses (MTD)"
-              value={`R${(stats.expenses / 1000).toFixed(1)}k`}
-              change="+5.2%"
-              changeType="down"
-              icon="card-outline"
-              iconColor="#ef4444"
-              iconBg="#fef2f2"
-              subtitle="vs last month"
-            />
-            <KPICard
-              title="Active Alerts"
-              value={stats.alerts}
-              change="2 critical"
-              changeType="down"
-              icon="alert-circle-outline"
-              iconColor="#ef4444"
-              iconBg="#fef2f2"
-              subtitle="Needs attention"
-            />
-          </View>
+          <LanguagePicker language={language} onChange={setLanguage} support={support} />
+        </Card>
+
+        <View style={styles.kpiRow}>
+          <KPICard
+            title="Maize Checks"
+            value={reports?.total ?? '–'}
+            icon="scan-outline"
+            iconColor="#059669"
+            iconBg="#ecfdf5"
+            subtitle={reports ? `${reports.verified} confirmed by an officer` : undefined}
+          />
+          <KPICard
+            title="With an Officer"
+            value={reports?.awaitingExpert ?? '–'}
+            icon="clipboard-outline"
+            iconColor="#f59e0b"
+            iconBg="#fffbeb"
+            change={reports?.needsInfo ? `${reports.needsInfo} need your reply` : undefined}
+            changeType="down"
+            subtitle="Waiting for an answer"
+          />
         </View>
 
-        {/* Charts Row */}
-        <View style={styles.chartsSection}>
-          <MiniChart title="Weekly Revenue Trend" data={revenueData} type="bar" height={160} />
-          <MiniChart title="Expense Breakdown" data={expenseBreakdown} type="horizontal" />
-          <MiniChart title="Livestock Mix" data={enterpriseMix} type="donut" />
-        </View>
+        <Card
+          title="Latest Maize Reports"
+          style={styles.afterKpi}
+          action={{ label: 'New Check', icon: 'add-circle-outline', onPress: () => openCheck('maize') }}
+        >
+          <Loaded data={data} part={data?.latestReports}>
+            {(latest) => latest.length === 0
+              ? <EmptyState text="No maize checks yet. Take a photo to start." />
+              : latest.map((r) => <CropReportRow key={r.id} report={r} onPress={() => openCheck('maize', r.id)} />)}
+          </Loaded>
+        </Card>
 
-        {/* Recent Alerts */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <View style={styles.sectionTitleRow}>
-              <Ionicons name="alert-circle" size={20} color={colors.error} />
-              <Text style={styles.sectionTitle}>Active Alerts</Text>
-            </View>
-            <TouchableOpacity onPress={() => router.push('/alerts' as any)}>
-              <Text style={styles.viewAll}>View All</Text>
-            </TouchableOpacity>
-          </View>
-          {alerts.map((alert, i) => (
-            <AlertCard
-              key={alert.id || i}
-              severity={alert.severity}
-              title={alert.title}
-              message={alert.message}
-              type={alert.alert_type}
-              time="Just now"
-              onPress={() => router.push('/alerts' as any)}
-            />
-          ))}
-          {alerts.length === 0 && (
-            <View style={styles.emptyState}>
-              <Ionicons name="checkmark-circle" size={32} color={colors.success} />
-              <Text style={styles.emptyText}>No active alerts</Text>
-            </View>
-          )}
-        </View>
-
-        {/* Pending Workflows */}
-        <View style={styles.section}>
-          <View style={styles.sectionHeader}>
-            <View style={styles.sectionTitleRow}>
-              <Ionicons name="git-branch" size={20} color={colors.info} />
-              <Text style={styles.sectionTitle}>Pending Workflows</Text>
-            </View>
-            <TouchableOpacity onPress={() => router.push('/workflows' as any)}>
-              <Text style={styles.viewAll}>View All</Text>
-            </TouchableOpacity>
-          </View>
-          {workflows.map((wf, i) => (
-            <TouchableOpacity key={wf.id || i} style={styles.workflowCard} onPress={() => router.push('/workflows' as any)}>
-              <View style={styles.wfLeft}>
-                <View style={styles.wfIconWrap}>
-                  <Ionicons
-                    name={wf.workflow_type === 'purchase_order' ? 'cart' : wf.workflow_type === 'vaccination' ? 'medkit' : 'construct'}
-                    size={18}
-                    color={colors.primary}
+        <Card
+          title={`Open Alerts (${data?.alerts?.open ?? 0})`}
+          action={{ label: 'View All', icon: 'notifications-outline', onPress: () => open('/alerts') }}
+        >
+          <Loaded data={data} part={data?.alerts}>
+            {(alerts) => alerts.open === 0
+              ? <EmptyState icon="checkmark-circle-outline" color={colors.success} text="No open alerts" />
+              : alerts.latest.map((alert) => (
+                  <AlertCard
+                    key={alert.id}
+                    severity={alert.severity}
+                    title={alert.title}
+                    message={alert.message}
+                    type={alert.alert_type}
+                    time={timeAgo(alert.created_at)}
+                    onPress={() => open('/alerts')}
                   />
-                </View>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.wfTitle}>{wf.title}</Text>
-                  <Text style={styles.wfDesc} numberOfLines={1}>{wf.description}</Text>
-                </View>
-              </View>
-              <View style={styles.wfRight}>
-                <StatusBadge status={wf.status} />
-                <StatusBadge status={wf.priority} />
-              </View>
-            </TouchableOpacity>
-          ))}
+                ))}
+          </Loaded>
+        </Card>
+
+        {/* Farm records */}
+        <View style={styles.kpiRow}>
+          <KPICard
+            title="Livestock"
+            value={data?.livestock?.total.toLocaleString() ?? '–'}
+            icon="paw-outline"
+            iconColor="#059669"
+            iconBg="#ecfdf5"
+            subtitle={data?.livestock ? `${data.livestock.underTreatment} under treatment` : undefined}
+          />
+          <KPICard
+            title="Poultry"
+            value={data?.poultry?.birds.toLocaleString() ?? '–'}
+            icon="egg-outline"
+            iconColor="#f59e0b"
+            iconBg="#fffbeb"
+            subtitle={data?.poultry ? plural(data.poultry.flocks, 'flock') : undefined}
+          />
+        </View>
+        <View style={styles.kpiRow}>
+          <KPICard
+            title="Active Crops"
+            value={data?.crops?.active ?? '–'}
+            icon="leaf-outline"
+            iconColor="#3b82f6"
+            iconBg="#eff6ff"
+            subtitle={data?.crops ? plural(data.crops.hectares, 'hectare') : undefined}
+          />
+          <KPICard
+            title="Income This Month"
+            value={data?.money ? rand(data.money.income) : '–'}
+            icon="trending-up-outline"
+            iconColor="#10b981"
+            iconBg="#ecfdf5"
+            subtitle={data?.money ? `${rand(data.money.expenses)} in expenses` : undefined}
+          />
         </View>
 
-        {/* Quick Actions Grid */}
-        <View style={styles.section}>
-          <Text style={styles.sectionTitle}>Quick Actions</Text>
+        {/* Charts, only where the farm has recorded something */}
+        {!!data?.money?.incomeByDay.some((d) => d.value > 0) && (
+          <View style={styles.chart}>
+            <MiniChart title="Income, Last 7 Days (R)" data={data.money.incomeByDay} type="bar" height={160} />
+          </View>
+        )}
+        {!!data?.money?.expensesByCategory.length && (
+          <View style={styles.chart}>
+            <MiniChart title="Expenses This Month (R)" data={data.money.expensesByCategory} type="horizontal" />
+          </View>
+        )}
+        {!!data?.livestock?.byType.length && (
+          <View style={styles.chart}>
+            <MiniChart title="Livestock Mix" data={data.livestock.byType} type="donut" />
+          </View>
+        )}
+
+        <Card
+          title={`Pending Workflows (${data?.workflows?.pending ?? 0})`}
+          style={styles.afterKpi}
+          action={{ label: 'View All', icon: 'git-branch-outline', onPress: () => open('/workflows') }}
+        >
+          <Loaded data={data} part={data?.workflows}>
+            {(workflows) => workflows.pending === 0
+              ? <EmptyState icon="checkmark-circle-outline" color={colors.success} text="Nothing waiting for approval" />
+              : workflows.latest.map((wf) => (
+                  <TouchableOpacity key={wf.id} style={styles.workflow} onPress={() => open('/workflows')}>
+                    <View style={styles.workflowIcon}>
+                      <Ionicons
+                        name={wf.workflow_type === 'purchase_order' ? 'cart' : wf.workflow_type === 'vaccination' ? 'medkit' : 'construct'}
+                        size={18}
+                        color={colors.primary}
+                      />
+                    </View>
+                    <View style={styles.workflowText}>
+                      <Text style={styles.workflowTitle}>{wf.title}</Text>
+                      {!!wf.description && <Text style={styles.workflowDesc} numberOfLines={1}>{wf.description}</Text>}
+                    </View>
+                    <View><StatusBadge status={wf.priority} /></View>
+                  </TouchableOpacity>
+                ))}
+          </Loaded>
+        </Card>
+
+        <Card title="Farm Records">
           <View style={styles.quickGrid}>
-            {[
-              { icon: 'add-circle-outline' as const, label: 'Add Animal', route: '/livestock', color: colors.chart1 },
-              { icon: 'scan-outline' as const, label: 'AI Scan', route: '/ai-scanner', color: colors.chart2 },
-              { icon: 'receipt-outline' as const, label: 'New Sale', route: '/sales', color: colors.chart3 },
-              { icon: 'cube-outline' as const, label: 'Stock Check', route: '/inventory', color: colors.chart4 },
-              { icon: 'bar-chart-outline' as const, label: 'Reports', route: '/reports', color: colors.chart5 },
-              { icon: 'settings-outline' as const, label: 'Settings', route: '/settings', color: colors.chart6 },
-            ].map((item, i) => (
-              <TouchableOpacity key={i} style={styles.quickItem} onPress={() => router.push(item.route as any)}>
-                <View style={[styles.quickItemIcon, { backgroundColor: item.color + '15' }]}>
+            {quickActions.filter((item) => canAccessRoute(state.currentUser?.role, item.route)).map((item) => (
+              <TouchableOpacity key={item.route} style={styles.quickItem} onPress={() => open(item.route)}>
+                <View style={[styles.quickIcon, { backgroundColor: item.color + '15' }]}>
                   <Ionicons name={item.icon} size={24} color={item.color} />
                 </View>
-                <Text style={styles.quickItemLabel}>{item.label}</Text>
+                <Text style={styles.quickLabel}>{item.label}</Text>
               </TouchableOpacity>
             ))}
           </View>
-        </View>
+        </Card>
 
         <View style={{ height: 40 }} />
       </ScrollView>
@@ -290,62 +257,75 @@ export default function Dashboard() {
   );
 }
 
+/** Shows a part of the dashboard once it is loaded, or says that it could not be. */
+function Loaded<T>({ data, part, children }: {
+  data: DashboardData | null;
+  part: T | null | undefined;
+  children: (part: T) => React.ReactNode;
+}) {
+  if (!data) return <EmptyState icon="hourglass-outline" text="Loading…" />;
+  if (part === null || part === undefined) return <EmptyState icon="cloud-offline-outline" text={COULD_NOT_LOAD} />;
+  return <>{children(part)}</>;
+}
+
+function CheckTile({ icon, title, text, onPress }: {
+  icon: keyof typeof Ionicons.glyphMap;
+  title: string;
+  text: string;
+  onPress: () => void;
+}) {
+  return (
+    <TouchableOpacity style={styles.checkTile} onPress={onPress} accessibilityRole="button">
+      <View style={styles.checkIcon}>
+        <Ionicons name={icon} size={24} color="#fff" />
+      </View>
+      <Text style={styles.checkTitle}>{title}</Text>
+      <Text style={styles.checkText}>{text}</Text>
+    </TouchableOpacity>
+  );
+}
+
 const styles = StyleSheet.create({
   scroll: { flex: 1 },
   scrollContent: { padding: spacing.lg },
   welcomeBanner: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
     backgroundColor: colors.primary,
     borderRadius: borderRadius.lg,
     padding: spacing.xl,
     marginBottom: spacing.lg,
   },
-  welcomeContent: { flex: 1 },
   welcomeTitle: { fontSize: fontSize.xl, fontWeight: '700', color: '#fff' },
   welcomeSubtitle: { fontSize: fontSize.sm, color: 'rgba(255,255,255,0.8)', marginTop: 4 },
-  quickAction: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    backgroundColor: 'rgba(255,255,255,0.2)',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
+  checkRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.lg },
+  checkTile: {
+    flex: 1,
+    backgroundColor: colors.primaryBg,
     borderRadius: borderRadius.md,
-  },
-  quickActionText: { color: '#fff', fontWeight: '600', fontSize: fontSize.sm },
-  kpiGrid: { gap: spacing.md, marginBottom: spacing.lg },
-  kpiRow: { flexDirection: 'row', gap: spacing.md },
-  chartsSection: { gap: spacing.lg, marginBottom: spacing.lg },
-  section: {
-    backgroundColor: colors.surface,
-    borderRadius: borderRadius.lg,
     padding: spacing.lg,
-    marginBottom: spacing.lg,
-    ...shadows.sm,
-    borderWidth: 1,
-    borderColor: colors.borderLight,
   },
-  sectionHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  checkIcon: {
+    width: 44,
+    height: 44,
+    borderRadius: borderRadius.md,
+    backgroundColor: colors.primary,
     alignItems: 'center',
-    marginBottom: spacing.lg,
+    justifyContent: 'center',
+    marginBottom: spacing.md,
   },
-  sectionTitleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
-  sectionTitle: { fontSize: fontSize.lg, fontWeight: '700', color: colors.text },
-  viewAll: { fontSize: fontSize.sm, color: colors.primary, fontWeight: '600' },
-  workflowCard: {
+  checkTitle: { fontSize: fontSize.md, fontWeight: '700', color: colors.text },
+  checkText: { fontSize: fontSize.sm, color: colors.textSecondary, marginTop: 2 },
+  kpiRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md },
+  afterKpi: { marginTop: spacing.xs },
+  chart: { marginTop: spacing.xs, marginBottom: spacing.md },
+  workflow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
+    gap: spacing.md,
     paddingVertical: spacing.md,
     borderBottomWidth: 1,
     borderBottomColor: colors.borderLight,
   },
-  wfLeft: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, flex: 1 },
-  wfIconWrap: {
+  workflowIcon: {
     width: 36,
     height: 36,
     borderRadius: borderRadius.md,
@@ -353,23 +333,17 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  wfTitle: { fontSize: fontSize.sm, fontWeight: '600', color: colors.text },
-  wfDesc: { fontSize: fontSize.xs, color: colors.textTertiary, marginTop: 1 },
-  wfRight: { flexDirection: 'row', gap: spacing.xs },
-  quickGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.md, marginTop: spacing.md },
-  quickItem: {
-    width: '30%',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  quickItemIcon: {
+  workflowText: { flex: 1 },
+  workflowTitle: { fontSize: fontSize.sm, fontWeight: '600', color: colors.text },
+  workflowDesc: { fontSize: fontSize.xs, color: colors.textTertiary, marginTop: 1 },
+  quickGrid: { flexDirection: 'row', flexWrap: 'wrap', rowGap: spacing.lg },
+  quickItem: { width: '33.33%', alignItems: 'center', gap: spacing.sm },
+  quickIcon: {
     width: 52,
     height: 52,
     borderRadius: borderRadius.lg,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  quickItemLabel: { fontSize: fontSize.xs, color: colors.textSecondary, fontWeight: '500', textAlign: 'center' },
-  emptyState: { alignItems: 'center', padding: spacing.xl, gap: spacing.sm },
-  emptyText: { fontSize: fontSize.sm, color: colors.textTertiary },
+  quickLabel: { fontSize: fontSize.xs, color: colors.textSecondary, fontWeight: '500', textAlign: 'center' },
 });

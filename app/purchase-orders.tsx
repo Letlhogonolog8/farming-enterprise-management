@@ -7,6 +7,7 @@ import * as Sharing from 'expo-sharing';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import AppLayout from '../components/AppLayout';
 import DataTable from '../components/DataTable';
+import KPICard from '../components/KPICard';
 import StatusBadge from '../components/StatusBadge';
 import { colors, borderRadius, shadows, spacing, fontSize } from '../lib/theme';
 import { supabase } from '../lib/supabase';
@@ -51,6 +52,8 @@ export default function PurchaseOrdersPage() {
     },
     enabled: !!state.currentFarm?.id,
   });
+
+  const countOrders = (status: string) => orders.filter((o: any) => o.status === status).length;
 
   const addLineItem = () => {
     setLineItems([...lineItems, { id: Date.now().toString(), item_name: '', quantity: 1, unit_cost: 0 }]);
@@ -264,11 +267,13 @@ export default function PurchaseOrdersPage() {
         refreshControl={<RefreshControl refreshing={isRefetching} onRefresh={refetch} tintColor={colors.primary} />}
       >
         
-        <View style={styles.headerActions}>
-          <TouchableOpacity style={styles.createBtn} onPress={() => { resetForm(); setShowForm(true); }}>
-            <Ionicons name="add" size={18} color="#fff" />
-            <Text style={styles.createBtnText}>Create PO</Text>
-          </TouchableOpacity>
+        <View style={styles.kpiRow}>
+          <KPICard title="Purchase Orders" value={orders.length} icon="cart-outline" iconColor="#3b82f6" iconBg="#eff6ff" />
+          <KPICard title="Waiting for Approval" value={countOrders('submitted')} icon="time-outline" iconColor="#f59e0b" iconBg="#fffbeb" />
+        </View>
+        <View style={[styles.kpiRow, { marginBottom: spacing.lg }]}>
+          <KPICard title="Approved" value={countOrders('approved')} icon="checkmark-circle-outline" iconColor="#10b981" iconBg="#ecfdf5" />
+          <KPICard title="Received" value={countOrders('received')} icon="cube-outline" iconColor="#8b5cf6" iconBg="#f5f3ff" />
         </View>
 
         {isLoading ? (
@@ -278,6 +283,7 @@ export default function PurchaseOrdersPage() {
             title={`Orders (${orders.length})`}
             columns={columns}
             data={orders}
+            actions={[{ label: 'Create Order', icon: 'add-circle-outline', onPress: () => { resetForm(); setShowForm(true); } }]}
           />
         )}
         
@@ -430,9 +436,7 @@ export default function PurchaseOrdersPage() {
 }
 
 const styles = StyleSheet.create({
-  headerActions: { flexDirection: 'row', justifyContent: 'flex-end', marginBottom: spacing.lg },
-  createBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.primary, paddingHorizontal: spacing.lg, paddingVertical: spacing.md, borderRadius: borderRadius.md, gap: spacing.sm },
-  createBtnText: { color: '#fff', fontWeight: '600', fontSize: fontSize.sm },
+  kpiRow: { flexDirection: 'row', gap: spacing.md, marginBottom: spacing.md },
   cellText: { fontSize: fontSize.sm, color: colors.textSecondary },
   actionBtn: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.primary, paddingHorizontal: 10, paddingVertical: 6, borderRadius: borderRadius.sm, gap: 4 },
   actionText: { color: '#fff', fontSize: 10, fontWeight: '700', textTransform: 'uppercase' },
